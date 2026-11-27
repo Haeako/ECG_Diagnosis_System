@@ -23,6 +23,9 @@ static TaskHandle_t ble_tx_task_handle;
 static void ble_transmit_task(void *pv_parameters)
 {
  (void)pv_parameters;
+#ifdef DEBUG
+ TickType_t last_debug = xTaskGetTickCount();
+#endif
  for(;;) {
   ecg_record_t sample;
   if(xQueueReceive(ble_tx_queue,&sample,pdMS_TO_TICKS(250))==pdTRUE) {
@@ -38,6 +41,16 @@ static void ble_transmit_task(void *pv_parameters)
    else ecg_ble_notify(&sample);
   }
   ecg_ble_notify_battery();
+#ifdef DEBUG
+  TickType_t now = xTaskGetTickCount();
+  if (now - last_debug >= pdMS_TO_TICKS(10000)) {
+   last_debug = now;
+   ESP_LOGW("BLE_TX", "stack_min_free=%u B queue=%u/%u",
+       (unsigned)uxTaskGetStackHighWaterMark(NULL),
+       (unsigned)uxQueueMessagesWaiting(ble_tx_queue),
+       (unsigned)BLE_TX_QUEUE_LENGTH);
+  }
+#endif
  }
 }
 esp_err_t ble_transmit_start(void)

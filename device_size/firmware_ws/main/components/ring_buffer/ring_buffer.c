@@ -9,7 +9,7 @@ bool ring_buffer_init(void) {
         return true;
     }
 
-    sd_buf_handle = xRingbufferCreate(2 * 16384, RINGBUF_TYPE_NOSPLIT);
+    sd_buf_handle = xRingbufferCreate(ECG_SD_RINGBUFFER_BYTES, RINGBUF_TYPE_NOSPLIT);
 
     if (sd_buf_handle == NULL) {
         return false;

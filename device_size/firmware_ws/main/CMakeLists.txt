@@ -1,3 +1,9 @@
+option(PIPELINE_METRICS_ENABLED "Enable pipeline performance metrics" OFF)
+set(metrics_sources)
+if(PIPELINE_METRICS_ENABLED)
+    list(APPEND metrics_sources "components/metrics/pipeline_metrics.c")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
@@ -19,7 +25,7 @@ idf_component_register(
         "drivers/sd_spi/sd_spi.c"
         "components/esp_ble/ecg_ble.c"
         "components/ring_buffer/ring_buffer.c"
-        "components/metrics/pipeline_metrics.c"
+        ${metrics_sources}
         "components/sqi_gate/sqi_runtime.c"
         "components/sqi_gate/sqi_orphanidou.c"
         "components/sqi_gate/sqi_template_matching.c"
@@ -31,3 +37,11 @@ idf_component_register(
                   esp_driver_spi esp_driver_sdspi esp_ringbuf
                   fatfs sdmmc vfs
 )
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    PIPELINE_METRICS_ENABLED=$<BOOL:${PIPELINE_METRICS_ENABLED}>)
+
+# One common diagnostic macro for application sources.
+option(DEBUG "Enable application debug diagnostics" ON)
+if(DEBUG)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE DEBUG)
+endif()

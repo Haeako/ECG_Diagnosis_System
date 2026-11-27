@@ -265,15 +265,17 @@ esp_err_t ecg_pipeline_stop_record(void)
     }
     if (was_recording) {
         ecg_capture_stats_t stats = ecg_capture_stats();
-        pipeline_deadlines_t deadlines = pipeline_metrics_deadlines();
         ESP_LOGW(TAG_ECG, "STOP acquired=%llu processed=%llu raw_drops=%llu adc_errors=%llu timer_skips=%lu",
             (unsigned long long)stats.acquired, (unsigned long long)stats.processed,
             (unsigned long long)stats.raw_drops, (unsigned long long)stats.adc_errors,
             (unsigned long)Timer_SkippedReleases());
+#if PIPELINE_METRICS_ENABLED
+        pipeline_deadlines_t deadlines = pipeline_metrics_deadlines();
         ESP_LOGW(TAG_ECG, "STOP release_overruns=%llu sd_drops=%llu ble_drops=%llu dsp_max_us=%lu window_misses=%llu",
             (unsigned long long)deadlines.notify_overruns, (unsigned long long)deadlines.sd_drops,
             (unsigned long long)deadlines.ble_drops, (unsigned long)stats.dsp_compute_max_us,
             (unsigned long long)stats.window_misses);
+#endif
     }
     record_active = false;
     pipeline_metrics_stop_session();
@@ -365,8 +367,8 @@ static void processed_sample(const ecg_record_t *sample, void *context)
     } else {
         consecutive_drops=0;
     }
-    size_t available=xRingbufferGetCurFreeSize(sd_buf_handle);
-    pipeline_metrics_sd_queue(2U*16384U-available,2U*16384U);
+    pipeline_metrics_sd_queue(ECG_SD_RINGBUFFER_BYTES-xRingbufferGetCurFreeSize(sd_buf_handle),
+                              ECG_SD_RINGBUFFER_BYTES);
 }
 
 static void sd_write_task(void *pvParameters)
@@ -470,7 +472,9 @@ static void sd_write_task(void *pvParameters)
                     && now_ms - ecg_sd_segment_start_ms >= ECG_SD_SEGMENT_MS) {
                     status = ecg_start_sd_segment(now_ms);
                 }
+#if PIPELINE_METRICS_ENABLED
                 int64_t started = esp_timer_get_time();
+#endif
                 if (status == ESP_OK && batch_len)
                     status = sd_spi_write(ecg_sd_file, sd_batch, batch_len);
                 if (status == ESP_OK && event_batch_len && ecg_event_file[0])

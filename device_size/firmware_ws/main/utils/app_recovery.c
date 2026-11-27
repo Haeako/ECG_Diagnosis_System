@@ -16,8 +16,12 @@ bool app_recovery_health_check(gpio_num_t sd_detect_pin, int present_level,
         ESP_LOGE(TAG, "Health[%s]: heap integrity failed", context);
         return false;
     }
-    if (esp_get_free_heap_size() < minimum_free_heap) {
-        ESP_LOGE(TAG, "Health[%s]: low heap", context);
+    size_t free_heap = esp_get_free_heap_size();
+    if (free_heap < minimum_free_heap) {
+        ESP_LOGE(TAG, "Health[%s]: low heap: free=%u required=%u minimum=%u largest_8bit=%u",
+                 context, (unsigned)free_heap, (unsigned)minimum_free_heap,
+                 (unsigned)esp_get_minimum_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         return false;
     }
     if (uxTaskGetStackHighWaterMark(NULL) < minimum_stack_words) {

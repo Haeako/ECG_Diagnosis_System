@@ -9,7 +9,7 @@
     {
       "name": "production",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build",
+      "binaryDir": "build",
       "cacheVariables": {
         "IDF_TARGET": "esp32"
       }

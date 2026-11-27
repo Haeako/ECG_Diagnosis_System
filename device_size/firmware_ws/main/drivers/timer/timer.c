@@ -32,6 +32,7 @@ static bool Reading_ECG_Sensor(gptimer_handle_t timer, const gptimer_alarm_event
     if(gptimer_set_alarm_action(timer,&next)!=ESP_OK)skipped_releases++;
     BaseType_t sent=xQueueSendFromISR(adc_release_queue_handle,&release,&xHigherPriorityTaskWoken);
     pipeline_metrics_timer_isr(release.isr_us,sent==pdTRUE);
+    (void)sent;
     return (xHigherPriorityTaskWoken == pdTRUE);
 }
 
