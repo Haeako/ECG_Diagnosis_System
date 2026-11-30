@@ -16,6 +16,7 @@ void ecg_ble_set_command_callback(ecg_ble_command_cb_t callback);
 esp_err_t ecg_ble_init(void);
 typedef struct { uint32_t packets, samples, retries, failures, not_ready, indication_acks, ack_timeouts, ack_max_us; } ecg_ble_stats_t;
 bool ecg_ble_ready(void);
+int ecg_ble_probe_send(uint32_t sequence);
 void ecg_ble_flush(void);
 void ecg_ble_begin_session(void);
 ecg_ble_stats_t ecg_ble_stats(void);

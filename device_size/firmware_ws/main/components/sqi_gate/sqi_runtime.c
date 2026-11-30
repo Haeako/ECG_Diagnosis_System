@@ -3,9 +3,16 @@
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stdlib.h>
 
 #ifdef ESP_PLATFORM
 #include "esp_timer.h"
+#ifdef DEBUG
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 #endif
 
 #include "sqi_orphanidou.h"
@@ -102,9 +109,24 @@ ecg_sqi_result_t sqi_runtime_evaluate_window(const float *samples,
     memset(&state, 0, sizeof(state));
     state.window_start_ms = start_ms;
     state.window_id = window_id;
+    state.latest = unusable_result();
+    if (!samples || !peaks || count < SQI_MIN_PEAKS || count > SQI_MAX_PEAKS)
+        return state.latest;
+    for (size_t i = 0; i < count; ++i) {
+        if (peaks[i] >= SQI_WINDOW_SAMPLES || (i && peaks[i] <= peaks[i-1]))
+            return state.latest;
+    }
+#if defined(ESP_PLATFORM) && defined(DEBUG)
+    if (!heap_caps_check_integrity_all(true)) abort();
+#endif
     state.sample_count = SQI_WINDOW_SAMPLES;
     for (size_t i = 0; i < SQI_WINDOW_SAMPLES; ++i) {
-        state.samples[i] = (int16_t)lrintf(samples[i] * 200.0f);
+        float value = samples[i] * 200.0f;
+        if (!isfinite(value)) return state.latest;
+        /* Bound before conversion: float-to-int overflow is undefined in C. */
+        if (value > 32767.0f) value = 32767.0f;
+        if (value < -32768.0f) value = -32768.0f;
+        state.samples[i] = (int16_t)(value >= 0 ? value + 0.5f : value - 0.5f);
     }
     state.peak_overflow = count > SQI_MAX_PEAKS;
     state.peak_count = count > SQI_MAX_PEAKS ? SQI_MAX_PEAKS : (uint8_t)count;
@@ -114,6 +136,13 @@ ecg_sqi_result_t sqi_runtime_evaluate_window(const float *samples,
     state.latest = evaluate_window();
 #ifdef ESP_PLATFORM
     state.latest.finalize_us = (uint32_t)(esp_timer_get_time() - started);
+#endif
+#if defined(ESP_PLATFORM) && defined(DEBUG)
+    if (!heap_caps_check_integrity_all(true)) abort();
+    ESP_LOGW("SQI", "window=%lu peaks=%u score=%u status=%u correlation_x1000=%d compute_us=%lu stack_min_B=%u",
+        (unsigned long)window_id,state.peak_count,state.latest.score,state.latest.status,
+        state.latest.template_correlation_x1000,(unsigned long)state.latest.finalize_us,
+        (unsigned)uxTaskGetStackHighWaterMark(NULL));
 #endif
     return state.latest;
 }

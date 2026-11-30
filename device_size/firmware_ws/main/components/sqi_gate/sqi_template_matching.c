@@ -18,7 +18,7 @@ static bool beat_bounds(uint32_t peak_ms,
                         uint32_t *start)
 {
     uint32_t relative_ms = peak_ms - window_start_ms;
-    uint32_t peak_index = (relative_ms * sample_rate_hz + 500U) / 1000U;
+    uint64_t peak_index = ((uint64_t)relative_ms * sample_rate_hz + 500U) / 1000U;
     uint32_t left_samples = beat_samples / 2U;
     uint32_t right_samples = beat_samples - left_samples;
     if (peak_index < left_samples
@@ -39,7 +39,9 @@ float sqi_template_average_correlation(const int16_t *samples,
 {
     if (samples == NULL || peak_ms == NULL || sample_rate_hz == 0U) return NAN;
 
-    uint32_t beat_samples = (median_rr_ms * sample_rate_hz + 500U) / 1000U;
+    uint64_t requested = ((uint64_t)median_rr_ms * sample_rate_hz + 500U) / 1000U;
+    if(requested > SQI_MAX_BEAT_SAMPLES) return NAN;
+    uint32_t beat_samples = (uint32_t)requested;
     if (beat_samples < 2U || beat_samples > SQI_MAX_BEAT_SAMPLES) return NAN;
     memset(beat_template, 0, beat_samples * sizeof(beat_template[0]));
 

@@ -33,13 +33,13 @@ sqi_orphanidou_result_t sqi_orphanidou_evaluate(const uint32_t *peak_ms,
 
     uint32_t rr_ms[SQI_MAX_PEAKS - 1U];
     uint8_t rr_count = (uint8_t)(peak_count - 1U);
-    uint32_t rr_sum = 0U;
+    uint64_t rr_sum = 0U;
     uint32_t rr_min = UINT32_MAX;
     uint32_t rr_max = 0U;
 
     for (uint8_t i = 0U; i < rr_count; ++i) {
         uint32_t rr = peak_ms[i + 1U] - peak_ms[i];
-        if (rr == 0U) return result;
+        if (rr == 0U || rr > INT32_MAX) return result;
         rr_ms[i] = rr;
         rr_sum += rr;
         if (rr < rr_min) rr_min = rr;
@@ -58,7 +58,7 @@ sqi_orphanidou_result_t sqi_orphanidou_evaluate(const uint32_t *peak_ms,
     sort_u32(rr_ms, rr_count);
     result.median_rr_ms = (rr_count & 1U) != 0U
         ? rr_ms[rr_count / 2U]
-        : (rr_ms[rr_count / 2U - 1U] + rr_ms[rr_count / 2U]) / 2U;
+        : (uint32_t)(((uint64_t)rr_ms[rr_count / 2U - 1U] + rr_ms[rr_count / 2U]) / 2U);
     result.passed = result.heart_rate_passed && result.max_rr_passed
         && result.rr_ratio_passed;
     return result;
