@@ -4,6 +4,7 @@ import {DemoTransport,ECGStore,GatewayTransport,emptyState,type Packet,type Sess
 import {Waveform,type ScaleMode} from './Waveform';
 import {BatteryStatus} from './BatteryStatus';
 import './style.css';
+import {Inference} from './Inference';
 
 type Settings={scaleMode:ScaleMode;autoCenter:boolean;fixedRange:number;theme:'light'|'dark'|'system';seconds:number;gain:number;markers:boolean;mode:'demo'|'gateway';url:string;device:string};
 const defaults:Settings={scaleMode:'auto',autoCenter:true,fixedRange:1000,theme:'system',seconds:10,gain:1,markers:true,mode:'demo',url:'http://127.0.0.1:8765',device:'ECG-Monitor'};
@@ -86,7 +87,7 @@ function App(){
   const fresh=store.transport==='online'&&state.streaming&&metricAge<5000;
   const sqi=metric?.sqi_status===1?'Usable':metric?.sqi_status===0?'Unusable':'Insufficient';
   const demo=settings.mode==='demo'||state.source==='demo';
-  const title:Record<string,string>={'Live Monitor':'A clear view of every beat.','Sessions':'Your recordings, ready to revisit.','Diagnostics':'Know what is happening.','Settings':'Make this monitor your own.'};
+  const title:Record<string,string>={'Live Monitor':'A clear view of every beat.','Sessions':'Your recordings, ready to revisit.','Inference':'Analyze a complete ECG window.','Diagnostics':'Know what is happening.','Settings':'Make this monitor your own.'};
   const timeline=[...store.events].reverse().slice(0,15);
   const metricCard=(label:string,value:string,unit:string,description:string,accent='')=><article className={`metric ${accent}`}><span className="eyebrow">{label}</span><div className="metric-value">{value}<small>{unit}</small></div><span className="metric-note">{description}</span></article>;
   return <div className="app-shell" data-revision={revision}>
@@ -98,6 +99,7 @@ function App(){
       <main><div className="page-heading"><div><span className="eyebrow">{page==='Live Monitor'?'REALTIME SIGNAL WORKSPACE':'ECG LIVE MONITOR'}</span><h1>{page}</h1><p>{title[page]}</p></div><div className="status-chip"><i className={`dot ${state.streaming?'':'idle'}`}/>{store.transport!=='online'?'Gateway offline':state.streaming?'Receiving ECG':connected?'Connected · awaiting ECG':state.connection}</div></div>
         {error&&<div className="alert" role="alert"><strong>Action could not complete.</strong> {error}<button aria-label="Dismiss error" onClick={()=>setError('')}>×</button></div>}
         {demo&&<div className="demo-notice"><span>◈</span><div><strong>Demo workspace</strong> Deterministic simulated ECG. {settings.mode==='demo'?'Demo sessions are temporary (8 sessions, 30 minutes each); export before leaving.':'The Gateway is running its mock BLE adapter.'}</div><button onClick={()=>setPage('Settings')}>Change source →</button></div>}
+        {page==='Inference'&&<Inference url={settings.url}/>}
         <div hidden={page!=='Live Monitor'}>
           <section className="metrics">{metricCard('HEART RATE',fresh?number(metric?.bpm):'—','bpm',fresh&&metric?.bpm?'Device-reported heart rate':'Awaiting valid, recent telemetry','heart')}{metricCard('RR INTERVAL',fresh?number(metric?.rr_ms):'—','ms','R–R interval from device')}{metricCard('SIGNAL QUALITY',fresh?number(metric?.sqi_score):'—','/ 100',fresh?sqi:'Insufficient or stale telemetry')}{metricCard('AF SCREENING',fresh?(metric?.af==='suspected'?'Suspected':metric?.af==='raw-positive'?'Raw positive':metric?.af==='sqi-invalid'?'Invalid SQI':'Unknown'):'—','','BLE v1 does not transmit AF validity','af')}</section>
           <section className="panel signal-panel"><div className="panel-head"><div><span className="eyebrow">LIVE SIGNAL</span><h2>ECG waveform <span className="badge subtle">Corrected</span></h2></div><div className="signal-meta"><span><i className="dot"/> {demo?'Simulated':'BLE'} · nominal ~100 Hz</span><span>ADC acquisition · 360 Hz</span></div></div>

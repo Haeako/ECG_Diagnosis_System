@@ -1,0 +1,27 @@
+{
+  "released_checkpoint": {
+    "path": "experiment/src/esp32_archive/experiment_code_and_assets/external/ECGFounder/checkpoint/1_lead_ECGFounder.pth",
+    "sha256": "f863a38897fb49a27fec7e44008ea3c7bdbd29c77fa4a02ecbb8c56df4f37603",
+    "bytes": 369807481
+  },
+  "task_order": {
+    "path": "experiment/src/esp32_archive/experiment_code_and_assets/external/ECGFounder/tasks.txt",
+    "sha256": "10c1996a42559dfd9ee55c9a12b56a50e94e5161700f7f8088c1b99cb706e069",
+    "bytes": 4218
+  },
+  "architecture_source": {
+    "path": "experiment/src/esp32_archive/experiment_code_and_assets/external/ECGFounder/net1d.py",
+    "sha256": "a693cfeeb31253331738ad6a66e25de72cdca3db9e428b025bdcc5a2fcb37634",
+    "bytes": 13860
+  },
+  "preprocessing_source": {
+    "path": "experiment/src/esp32_archive/experiment_code_and_assets/external/ECGFounder/util.py",
+    "sha256": "df2506081d0667212dad15c40ab1cc2f513cc6e8ce3fc69c2b43ea9d180bdd8c",
+    "bytes": 23101
+  },
+  "published_evaluation_source": {
+    "path": "experiment/src/esp32_archive/experiment_code_and_assets/external/ECGFounder/ptbxl_eval.py",
+    "sha256": "913375d8358b626c051e81d2d8bbca4d9970c31ad2c922b741514f974020e641",
+    "bytes": 9558
+  }
+}

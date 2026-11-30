@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from edge_gateway import (BATCH, EVENT, COMMAND_UUID, DATA_UUID, SERVICE_UUID,
+from .edge_gateway import (BATCH, EVENT, COMMAND_UUID, DATA_UUID, SERVICE_UUID,
                           PacketDecoder, ble_client_options, find_device, open_database)
 
 
@@ -150,7 +150,7 @@ class Gateway:
         self.subscribers = set()
         self.logs = deque(maxlen=100)
         self.rates = deque(maxlen=2000)
-        self.counters = dict(packets=0, samples=0, missing_packets=0, invalid_packets=0,
+        self.counters = dict(packets=0, samples=0, missing_samples=0, missing_packets=0, invalid_packets=0,
                              ingress_drops=0, websocket_drops=0, reconnects=0)
         self.connection = 'disconnected'
         self.command_sent = None
@@ -285,6 +285,7 @@ class Gateway:
             new_session = None
             if command == 'start' and not self.session:
                 # Open before the write: notifications may arrive while the write awaits.
+                self.decoder = PacketDecoder()
                 new_session = self.session = self.store.start('demo' if self.mock else 'ble')
             try:
                 await asyncio.wait_for(self.client.write_gatt_char(COMMAND_UUID, command.encode(), response=False), 5)
@@ -323,6 +324,7 @@ class Gateway:
                 self.last_sample = time.monotonic()
                 self.counters['samples'] += len(message['samples'])
                 self.counters['missing_packets'] += message['missing_packets']
+                self.counters['missing_samples'] += message.get('missing_samples',0)
             if self.session:
                 try:
                     self.store.append(self.session, message)
@@ -516,5 +518,10 @@ def create_app(database=Path('runtime/ecg-live.sqlite3'), mock=False, origins=No
             controller.subscribers.discard(queue)
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
+
+    from ..inference_api import router as inference_router
+    from ..result_store import InferenceStore
+    app.state.inference_store=InferenceStore(Path(database).with_name("inference.sqlite3"))
+    app.include_router(inference_router)
 
     return app

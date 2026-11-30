@@ -1,15 +1,12 @@
 """Hardware-independent protocol and complete mock BLE → WebSocket tests."""
 import asyncio
-import json
-import struct
 import sys
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'gateway'))
-from edge_gateway import BATCH, EVENT, BATTERY, PacketDecoder
-from live_gateway import Gateway, MockClient, SessionStore, create_app
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.gateway.edge_gateway import BATCH, EVENT, BATTERY, PacketDecoder
+from src.gateway.live_gateway import Gateway, MockClient, SessionStore, create_app
 from fastapi.testclient import TestClient
 
 
@@ -184,7 +181,7 @@ def test_notify_failure_cleanup(tmp_path):
 
 
 def test_real_adapter_path_uses_existing_finder_and_gatt_uuids(tmp_path):
-    from edge_gateway import DATA_UUID, COMMAND_UUID
+    from src.gateway.edge_gateway import DATA_UUID, COMMAND_UUID
     calls = []
     class FakeRealClient(MockClient):
         async def start_notify(self, char, callback):
@@ -285,3 +282,7 @@ def test_battery_websocket_storage_export_and_disconnect(tmp_path):
         rows = list(csv.DictReader(io.StringIO(client.get(f'/api/v1/sessions/{sid}/export?format=csv').text)))
         assert rows[0]['battery_mv'] == '3400' and rows[0]['battery_percent'] == '11'
         assert client.post('/api/v1/disconnect').json()['battery'] is None
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

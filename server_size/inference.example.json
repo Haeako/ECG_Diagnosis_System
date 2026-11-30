@@ -1,0 +1,6 @@
+{
+  "swt_source": "external/ECG_peak_detection",
+  "ecgfounder_source": "external/ECGFounder",
+  "fusion_folder": "models/fusion",
+  "threads": 2
+}

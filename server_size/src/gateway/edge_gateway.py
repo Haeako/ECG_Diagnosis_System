@@ -11,6 +11,7 @@ from pathlib import Path
 
 DATA_UUID = "7b9a0002-6e6f-4e69-8d65-636700000001"
 COMMAND_UUID = "7b9a0003-6e6f-4e69-8d65-636700000001"
+BATCH_V2 = struct.Struct("<BBBBII4h")
 BATCH = struct.Struct("<BBBBHI5h")
 EVENT = struct.Struct("<BBBBIHHBBHHH")
 BATTERY = struct.Struct("<BBBBIHBB8s")
@@ -34,6 +35,7 @@ class PacketDecoder:
         self.sequence = None
         self.anchor = None
         self.last_wave = None
+        self.next_sample_index = None
 
     def timestamp(self, raw):
         if self.anchor is None:
@@ -41,6 +43,51 @@ class PacketDecoder:
         return self.anchor + ((raw - (self.anchor & 0xFFFFFFFF) + 2**31) % 2**32 - 2**31)
 
     def decode(self, payload):
+        if payload[:2]==b"\x05\x02":
+            if len(payload)!=24:raise ValueError("Invalid microsecond event")
+            stamp=struct.unpack_from("<Q",payload,4)[0]
+            legacy=bytes([1])+payload[1:4]+struct.pack("<I",((stamp+500)//1000)&0xffffffff)+payload[12:]
+            result=self.decode(legacy)
+            result['t']=stamp/1000;result['t_us']=stamp
+            result['timestamp_kind']='scheduled_sample_grid_us' if result['r_peak'] else 'adc_call_begin_us'
+            return result
+        if payload[:2]==b"\x04\x01":
+            if len(payload)<16: raise ValueError("Truncated timed waveform")
+            _,_,count,flags,index,start_us=struct.unpack_from("<BBBBIQ",payload)
+            if flags!=1 or not 1<=count<=96 or len(payload)!=16+2*count: raise ValueError("Invalid timed waveform")
+            gap=0 if self.next_sample_index is None else index-self.next_sample_index
+            if gap<0: raise ValueError("Duplicate/out-of-order sample index")
+            values=struct.unpack_from("<"+"h"*count,payload,16)
+            origin=((index+1)*1000000)//360
+            times=[start_us+((index+i+1)*1000000)//360-origin for i in range(count)]
+            if self.last_wave is not None and start_us/1000<=self.last_wave: raise ValueError("Device clock moved backwards")
+            self.next_sample_index=index+count;self.last_wave=start_us/1000
+            self.anchor=max(self.anchor if self.anchor is not None else 0,times[-1]//1000)
+            return {"type":"waveform","sequence":index,"sample_index":index,"period_ms":1000/360,
+                    "missing_packets":0,"missing_samples":gap,"timestamp_kind":"scheduled_sample_grid_us",
+                    "samples":[{"t":t/1000,"scheduled_us":t,"v":v} for t,v in zip(times,values)]}
+        if payload[:2] == b"\x02\x01":
+            if len(payload)<12:
+                raise ValueError("Truncated BLE v2 waveform")
+            _, _, count, reserved, index, raw = struct.unpack_from("<BBBBII",payload)
+            required=12+2*count
+            if not 1 <= count <= 32 or reserved or len(payload)<required or len(payload) not in (20,required):
+                raise ValueError("Invalid BLE v2 waveform")
+            values=struct.unpack_from("<"+"h"*count,payload,12)
+            # v2 deployment profile: 360 Hz request, 1 MHz GPTimer rounded up.
+            period = 2.778
+            gap = 0 if self.next_sample_index is None else index - self.next_sample_index
+            if gap < 0:
+                raise ValueError("Duplicate/out-of-order sample index; reset decoder per session")
+            first = self.timestamp(raw)
+            if self.last_wave is not None and first <= self.last_wave:
+                raise ValueError("Device clock moved backwards")
+            self.next_sample_index = index + count
+            self.last_wave = first
+            self.anchor = max(self.anchor if self.anchor is not None else first, first)
+            return {"type":"waveform", "sequence":index, "period_ms":period,
+                    "missing_packets":0, "missing_samples":gap, "sample_index":index,
+                    "samples":[{"t":first+i*period,"v":v} for i,v in enumerate(values[:count])]}
         if len(payload) != 20 or payload[0] != 1:
             raise ValueError("Expected 20-byte BLE v1 packet")
         if payload[1] == 1:
@@ -260,7 +307,7 @@ def main() -> None:
         return
     if args.serve:
         import uvicorn
-        from live_gateway import create_app
+        from src.gateway.live_gateway import create_app
         uvicorn.run(create_app(args.database, mock=args.mock, origins=args.origin),
                     host=args.host, port=args.port)
         return

@@ -1,6 +1,7 @@
 # This deployment branch tracks only its own workspace and root guidance.
 /*
 !/.gitignore
+!/.gitmodules
 !/README.md
 !/AGENT.md
 !/server_size/
@@ -25,3 +26,6 @@ sdkconfig
 sdkconfig.old
 .DS_Store
 Thumbs.db
+
+server_size/inference.local.json
+server_size/external/ECGFounder/

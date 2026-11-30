@@ -1,0 +1,3 @@
+[submodule "SWT_SepConv_model"]
+	path = server_size/external/ECG_peak_detection
+	url = https://github.com/dactylogram/ECG_peak_detection

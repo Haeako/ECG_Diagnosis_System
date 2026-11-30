@@ -1,0 +1,9 @@
+{
+  "status": "PASS",
+  "exact_baseline_cohort": true,
+  "no_AFDB_fit_or_tuning": true,
+  "group_disjoint_oof": true,
+  "predictions_sha256": "9750dbd33caf1f1e73417786f507b4f5514edb2a61cafeb89e2b6b31322751dd",
+  "verified_metrics_sha256": "0db0b023c4bb84eade1fa90fe911ca9d4a2923dde213eec31039b916db68577f",
+  "model_sha256": "da9946ac7d9357797c2ea30ea4d0ae8e16eca6854a7e9e851116eb9c2efa8f9b"
+}
