@@ -35,4 +35,7 @@ esp_err_t sd_spi_try_write(const char *filename, const void *data, size_t len);
  */
 void sd_spi_close(void);
 
+/* Flush and close recording files while leaving the SD filesystem mounted. */
+esp_err_t sd_spi_close_files(void);
+
 #endif

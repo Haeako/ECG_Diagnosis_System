@@ -511,13 +511,3 @@ void ecg_ble_notify(const ecg_record_t *sample)
     if (af_changed) last_af_event_window = sample->af_window_id;
 }
 
-/* Diagnostic notification bypasses ECG packet formatting and retries. */
-int ecg_ble_probe_send(uint32_t sequence)
-{
-    if(!ecg_ble_ready())return BLE_HS_ENOTCONN;
-    uint8_t payload[20];memset(payload,0xA5,sizeof(payload));
-    for(unsigned i=0;i<4;i++)payload[i]=(uint8_t)(sequence>>(8*i));
-    struct os_mbuf *om=ble_hs_mbuf_from_flat(payload,sizeof(payload));
-    if(!om)return BLE_HS_ENOMEM;
-    return ble_gatts_notify_custom(conn_handle,data_handle,om);
-}

@@ -5,7 +5,7 @@
 
 typedef enum {
     FAULT_MODE   = 0,
-    PREPARE_MODE = 1,
+    SETUP_MODE = 1,
     IDLE_MODE    = 2,
     RECORD_MODE  = 3,
 } MODE;
@@ -28,10 +28,16 @@ typedef enum {
     SM_STATE_PREPARE_DONE_EVENT,
     SM_PREPARE_FAIL_EVENT,
     SM_INVALID_MODE_EVENT,
-} state_cause_t;
+} state_machine_event_t;
 
-/* Post a fact to the supervisor. Only the supervisor chooses the next mode. */
-esp_err_t state_machine_post_event(state_cause_t event, esp_err_t error);
+/**
+ * @brief raise a event to state machine
+ * @details Raise a event which use to change state machine's states.
+ * for state transit rule, check ...
+ * @param event state_machine_event_t : event 
+ * @param error esp_err_t: esp_err_t cause the event
+ */
+esp_err_t state_machine_notify(state_machine_event_t event, esp_err_t error);
 
 /* Initialize application services and start the Core 0 control task. */
 esp_err_t state_machine_start(void);

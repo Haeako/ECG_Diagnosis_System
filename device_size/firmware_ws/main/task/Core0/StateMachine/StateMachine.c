@@ -1,6 +1,6 @@
-#include <stdbool.h>
-#include <stdint.h>
 
+#include <stdint.h>
+#include "utils.h"
 #include "StateMachine.h"
 #include "components/metrics/pipeline_metrics.h"
 
@@ -20,26 +20,17 @@
 
 #define PREPARE_RETRY_MS             500U
 #define IDLE_HEALTH_CHECK_MS         1000U
-#define PREPARE_LED_STEP_MS          150U
+
 #define SD_DETECT_DEBOUNCE_MS        250U
 
-#define RECORD_BUTTON_GPIO_NUM       GPIO_NUM_16
-#define RED_LED_GPIO                 GPIO_NUM_25
-#define GREEN_LED_GPIO               GPIO_NUM_27
-#define BLUE_LED_GPIO                GPIO_NUM_26
-#define SD_DET_GPIO_NUM              GPIO_NUM_35
-#define SD_DET_GPIO_BIT_MASK         1ULL << SD_DET_GPIO_NUM
-#define SD_DET_GPIO_ALLOC_FLAG       0
-#define TASK_PERIOD_MS               20U //ms //50Hz
-#define TASK_ASSIGNED_CORE           0
-#define STATE_EVENT_QUEUE_LEN        16U
 
 #define APP_MIN_FREE_HEAP            (20U * 1024U)
 #define APP_MIN_STATE_STACK          512U
+#define STATE_TASK_STACK_BYTES       4096U
 #define SD_CARD_PRESENT_LEVEL        0
 #define PREPARE_FAIL_LIMIT           20U
 
-#define TASK_TICK_TO_WAIT            pdMS_TO_TICKS(TASK_PERIOD_MS)
+
 #define APP_NOTIFY_SD_DETECT         (1UL << 0)
 
 
@@ -48,18 +39,18 @@ static void pipeline_event_handler(ecg_pipeline_event_t event, esp_err_t error, 
 static void ble_command_handler(ecg_ble_command_t command);
 
 static const char *TAG_APP = "ECG_APP";
-static MODE current_mode = FAULT_MODE;
+static volatile MODE current_state = FAULT_MODE;
 static TaskHandle_t state_task_handle = NULL;
 static QueueHandle_t state_event_queue = NULL;
 static volatile bool pipeline_start_complete = false;
 
 typedef struct {
-    state_cause_t event;
+    state_machine_event_t event;
     esp_err_t error;
 } state_event_t;
 
 typedef struct {
-    state_cause_t event;
+    state_machine_event_t event;
     esp_err_t error;
     ecg_pipeline_event_t recovery_event;
     bool recovery_pending;
@@ -81,47 +72,6 @@ static bool sd_detect_pending = false;
 static TickType_t sd_detect_last_edge = 0;
 
 /* Drive only the committed mode. Shorten the queue wait for a PREPARE edge. */
-static TickType_t update_leds(TickType_t now)
-{
-    static const gpio_num_t colors[] = { RED_LED_GPIO, GREEN_LED_GPIO, BLUE_LED_GPIO };
-    static gpio_num_t lit = GPIO_NUM_NC;
-    static MODE previous = FAULT_MODE;
-    static TickType_t prepareStart;
-    gpio_num_t next = RED_LED_GPIO;
-    TickType_t wait = TASK_TICK_TO_WAIT;
-
-    switch (current_mode) {
-    case PREPARE_MODE: {
-        if (previous != PREPARE_MODE) {
-            prepareStart = now;
-        }
-        const TickType_t step = pdMS_TO_TICKS(PREPARE_LED_STEP_MS);
-        const TickType_t elapsed = now - prepareStart;
-        const TickType_t remaining = step - elapsed % step;
-        next = colors[(elapsed / step) % 3U];
-        if (remaining < wait) {
-            wait = remaining;
-        }
-        break;
-    }
-    case IDLE_MODE:   next = GREEN_LED_GPIO; break;
-    case RECORD_MODE: next = BLUE_LED_GPIO; break;
-    case FAULT_MODE:
-    default:          break;
-    }
-    previous = current_mode;
-    if (next != lit) {
-        /* Active-low: switch the other cathodes off before lighting the new one. */
-        for (unsigned i = 0; i < 3U; ++i) {
-            if (colors[i] != next) {
-                ESP_ERROR_CHECK(gpio_set_level(colors[i], 1));
-            }
-        }
-        ESP_ERROR_CHECK(gpio_set_level(next, 0));
-        lit = next;
-    }
-    return wait;
-}
 
 static void app_storage_init(void)
 {
@@ -135,40 +85,16 @@ static void app_storage_init(void)
 }
 
 /**
- * @brief Install the GPIO interrupt service.
- *
- */
-static void app_user_button_init(void)
-{
-    ESP_ERROR_CHECK(user_button_init(RECORD_BUTTON_GPIO_NUM, GPIO_NUM_NC));
-
-    gpio_config_t sd_det_pin_cfg = {
-        .pin_bit_mask   = SD_DET_GPIO_BIT_MASK,
-        .mode           = GPIO_MODE_INPUT,
-        .pull_up_en     = GPIO_PULLUP_DISABLE,
-        .pull_down_en   = GPIO_PULLDOWN_DISABLE,
-        .intr_type      = GPIO_INTR_ANYEDGE,
-    };
-    ESP_ERROR_CHECK(gpio_config(&sd_det_pin_cfg));
-    last_sd_detect_level = gpio_get_level(SD_DET_GPIO_NUM);
-
-    esp_err_t ret = gpio_install_isr_service(SD_DET_GPIO_ALLOC_FLAG);
-    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-        ESP_ERROR_CHECK(ret);
-    }
-    ESP_ERROR_CHECK(gpio_isr_handler_add(SD_DET_GPIO_NUM, sd_detect_isr, NULL));
-}
-/**
  * @brief Return mode name as text.
  *
- * @param mode[IN] input mode
- * @return const char*[OUT] equivalent text
+ * @param mode (MODE) : input mode
+ * @return const char* : equivalent text
  */
 static const char *mode_name(MODE mode)
 {
     switch (mode) {
     case FAULT_MODE:   return "FAULT";
-    case PREPARE_MODE: return "PREPARE";
+    case SETUP_MODE: return "PREPARE";
     case IDLE_MODE:    return "IDLE";
     case RECORD_MODE:  return "RECORD";
     default:           return "UNKNOWN";
@@ -176,10 +102,10 @@ static const char *mode_name(MODE mode)
 }
 /**
  * @brief Check whether an event requires PREPARE/recovery handling.
- * @param event[in] event
+ * @param event (state_machine_event_t) : event
  * @return true when recovery is required
  */
-static bool event_requests_prepare(state_cause_t event)
+static bool event_requests_prepare(state_machine_event_t event)
 {
     switch (event) {
     case SM_SD_CHANGED_EVENT:
@@ -203,17 +129,16 @@ static bool event_requests_prepare(state_cause_t event)
  * @return true if transistion is valid
  * @return false if transistion is invalid
  */
-static bool select_target_mode(MODE this_state, state_cause_t event,
-                               MODE *next_state)
+static bool switch_state(MODE this_state, state_machine_event_t event, MODE *next_state)
 {
     switch (this_state) {
     case FAULT_MODE:
         if (event == SM_BOOT_EVENT) {
-            *next_state = PREPARE_MODE;
+            *next_state = SETUP_MODE;
             return true;
         }
         break;
-    case PREPARE_MODE:
+    case SETUP_MODE:
         if (event == SM_STATE_PREPARE_DONE_EVENT) {
             *next_state = IDLE_MODE;
             return true;
@@ -223,7 +148,7 @@ static bool select_target_mode(MODE this_state, state_cause_t event,
             return true;
         }
         if (event_requests_prepare(event)) {
-            *next_state = PREPARE_MODE;
+            *next_state = SETUP_MODE;
             return true;
         }
         break;
@@ -233,7 +158,7 @@ static bool select_target_mode(MODE this_state, state_cause_t event,
             return true;
         }
         if (event_requests_prepare(event)) {
-            *next_state = PREPARE_MODE;
+            *next_state = SETUP_MODE;
             return true;
         }
         break;
@@ -243,7 +168,7 @@ static bool select_target_mode(MODE this_state, state_cause_t event,
             return true;
         }
         if (event_requests_prepare(event)) {
-            *next_state = PREPARE_MODE;
+            *next_state = SETUP_MODE;
             return true;
         }
         break;
@@ -254,7 +179,7 @@ static bool select_target_mode(MODE this_state, state_cause_t event,
     return false;
 }
 
-static bool cause_requires_recovery(state_cause_t event, ecg_pipeline_event_t *pipeline_event)
+static bool requires_recovery(state_machine_event_t event, ecg_pipeline_event_t *pipeline_event)
 {
     switch (event) {
     case SM_SD_CHANGED_EVENT:
@@ -275,8 +200,15 @@ static bool cause_requires_recovery(state_cause_t event, ecg_pipeline_event_t *p
         return false;
     }
 }
-
-esp_err_t state_machine_post_event(state_cause_t event, esp_err_t error)
+/**
+ * @brief API for other task to rasie event to state machine.
+ * Depend on current state, further ...
+ * 
+ * @param event state_machine_event_t : event to notify state machine
+ * @param error esp_err_t system event which cause event
+ * @return esp_err_t 
+ */
+esp_err_t state_machine_notify(state_machine_event_t event, esp_err_t error)
 {
     if (event <= STATE_CAUSE_NONE || event > SM_INVALID_MODE_EVENT) {
         return ESP_ERR_INVALID_ARG;
@@ -296,14 +228,13 @@ esp_err_t state_machine_post_event(state_cause_t event, esp_err_t error)
     return ESP_OK;
 }
 
-static void update_prepare_context(const state_event_t *state_event,
-                                   bool entering_prepare)
+static void update_context(const state_event_t *state_event, bool entering_prepare)
 {
     ecg_pipeline_event_t recovery_event;
 
     prepare_context.event = state_event->event;
     prepare_context.error = state_event->error;
-    if (cause_requires_recovery(state_event->event, &recovery_event)) {
+    if (requires_recovery(state_event->event, &recovery_event)) {
         prepare_context.recovery_event = recovery_event;
         prepare_context.recovery_pending = true;
     }
@@ -316,20 +247,19 @@ static void update_prepare_context(const state_event_t *state_event,
 
 static void event_handler(const state_event_t *state_event)
 {
-    MODE previous_mode = current_mode;
-    MODE target_mode = previous_mode;
+    MODE previous_state = current_state;
+    MODE target_mode = previous_state;
 
-    if (!select_target_mode(previous_mode, state_event->event, &target_mode)) {
-        ESP_LOGW(TAG_APP, "Ignored event=%d in %s error=%s",
-                 state_event->event, mode_name(previous_mode),
-                 esp_err_to_name(state_event->error));
+    if (!switch_state(previous_state, state_event->event, &target_mode)) {
+        ESP_LOGW(TAG_APP, "Ignored event=%d in %s error=%s", state_event->event, mode_name(previous_state),
+                esp_err_to_name(state_event->error));
         return;
     }
 
-    if (target_mode == PREPARE_MODE) {
-        update_prepare_context(state_event, previous_mode != PREPARE_MODE);
+    if (target_mode == SETUP_MODE) {
+        update_context(state_event, previous_state != SETUP_MODE);
     }
-    if (previous_mode == target_mode) {
+    if (previous_state == target_mode) {
         return;
     }
 
@@ -341,31 +271,34 @@ static void event_handler(const state_event_t *state_event)
     }
     if (ret != ESP_OK) {
         ESP_LOGE(TAG_APP, "Switch %s -> %s fail (%s)",
-                 mode_name(previous_mode), mode_name(target_mode),
+                 mode_name(previous_state), mode_name(target_mode),
                  esp_err_to_name(ret));
         if (target_mode == RECORD_MODE) {
-            (void)state_machine_post_event(SM_RECORD_START_FAIL_EVENT, ret);
+            (void)state_machine_notify(SM_RECORD_START_FAIL_EVENT, ret);
         }
         return;
     }
 
-    current_mode = target_mode;
-    (void)update_leds(xTaskGetTickCount());
+    current_state = target_mode;
+    (void)update_leds(xTaskGetTickCount(), current_state);
 
-    if (current_mode == IDLE_MODE) {
+    if (current_state == IDLE_MODE) {
         prepare_context.fail_count = 0U;
         last_idle_health_check = 0;
     }
 
     ESP_LOGW(TAG_APP, "%s -> %s event=%d error=%s",
-             mode_name(previous_mode), mode_name(current_mode),
+             mode_name(previous_state), mode_name(current_state),
              state_event->event, esp_err_to_name(state_event->error));
 }
-
-static void prepare_state_handler(TickType_t now)
+/** TODO: complete doxygen
+ * @brief 
+ * 
+ * @param now 
+ */
+static void setup_state_handler(TickType_t now)
 {
-    if (last_prepare_attempt != 0
-        && (now - last_prepare_attempt) < pdMS_TO_TICKS(PREPARE_RETRY_MS)) {
+    if (last_prepare_attempt != 0 && (now - last_prepare_attempt) < pdMS_TO_TICKS(PREPARE_RETRY_MS)) {
         return;
     }
     last_prepare_attempt = now;
@@ -385,7 +318,7 @@ static void prepare_state_handler(TickType_t now)
             APP_MIN_FREE_HEAP, APP_MIN_STATE_STACK, "prepare");
 
     if (!prepare_context.recovery_pending && health_ok) {
-        (void)state_machine_post_event(SM_STATE_PREPARE_DONE_EVENT, ESP_OK);
+        (void)state_machine_notify(SM_STATE_PREPARE_DONE_EVENT, ESP_OK);
         return;
     }
 
@@ -396,12 +329,16 @@ static void prepare_state_handler(TickType_t now)
              esp_err_to_name(prepare_context.error));
 
     if (prepare_context.fail_count >= PREPARE_FAIL_LIMIT) {
-        (void)state_machine_post_event(SM_PREPARE_FAIL_EVENT,
+        (void)state_machine_notify(SM_PREPARE_FAIL_EVENT,
                            prepare_context.error == ESP_OK
                                ? ESP_FAIL : prepare_context.error);
     }
 }
-
+/** TODO: complete doxygen
+ * @brief 
+ * 
+ * @param now 
+ */
 static void idle_state_handler(TickType_t now)
 {
     if (last_idle_health_check == 0 || (now - last_idle_health_check) >= pdMS_TO_TICKS(IDLE_HEALTH_CHECK_MS)) {
@@ -409,20 +346,20 @@ static void idle_state_handler(TickType_t now)
         if (!app_recovery_health_check(
                 SD_DET_GPIO_NUM, SD_CARD_PRESENT_LEVEL,
                 APP_MIN_FREE_HEAP, APP_MIN_STATE_STACK, "idle")) {
-            (void)state_machine_post_event(SM_HEALTH_CHECK_FAIL_EVENT, ESP_FAIL);
+            (void)state_machine_notify(SM_HEALTH_CHECK_FAIL_EVENT, ESP_FAIL);
             return;
         }
     }
 
     if (user_button_take_press()) {
-        (void)state_machine_post_event(SM_GPIO_START_REC_EVENT, ESP_OK);
+        (void)state_machine_notify(SM_GPIO_START_REC_EVENT, ESP_OK);
     }
 }
 
 static void record_state_handler(void)
 {
     if (user_button_take_press()) {
-        (void)state_machine_post_event(SM_GPIO_STOP_REC_EVENT, ESP_OK);
+        (void)state_machine_notify(SM_GPIO_STOP_REC_EVENT, ESP_OK);
     }
 }
 
@@ -433,14 +370,21 @@ static void record_state_handler(void)
  */
 static void enter_state(TickType_t now)
 {
-    switch (current_mode) {
-    case PREPARE_MODE: prepare_state_handler(now); break;
-    case IDLE_MODE:    idle_state_handler(now); break;
-    case RECORD_MODE:  record_state_handler(); break;
-    case FAULT_MODE:   break;
+    switch (current_state) {
+    case SETUP_MODE: 
+        setup_state_handler(now); 
+        break;
+    case IDLE_MODE:    
+        idle_state_handler(now); 
+        break;
+    case RECORD_MODE:  
+        record_state_handler(); 
+        break;
+    case FAULT_MODE:   
+        break;
     default:
-        (void)state_machine_post_event(SM_INVALID_MODE_EVENT,
-                           ESP_ERR_INVALID_STATE);
+        // Invalid entry state
+        (void)state_machine_notify(SM_INVALID_MODE_EVENT, ESP_ERR_INVALID_STATE);
         break;
     }
 }
@@ -452,7 +396,7 @@ static void state_machine_task(void *pvParameters)
     while (1) {
         state_event_t state_event;
         if (xQueueReceive(state_event_queue, &state_event,
-                          update_leds(xTaskGetTickCount())) == pdTRUE) {
+                          update_leds(xTaskGetTickCount(), current_state)) == pdTRUE) {
             event_handler(&state_event);
         }
 
@@ -474,7 +418,7 @@ static void state_machine_task(void *pvParameters)
             int level = gpio_get_level(SD_DET_GPIO_NUM);
             if (level != last_sd_detect_level) {
                 last_sd_detect_level = level;
-                (void)state_machine_post_event(SM_SD_CHANGED_EVENT, ESP_FAIL);
+                (void)state_machine_notify(SM_SD_CHANGED_EVENT, ESP_FAIL);
             }
         }
 
@@ -490,10 +434,10 @@ esp_err_t state_machine_start(void)
         .mode = GPIO_MODE_OUTPUT,
     };
     /* Preload the initial FAULT levels before enabling the outputs. */
-    (void)update_leds(xTaskGetTickCount());
+    (void)update_leds(xTaskGetTickCount(), current_state);
     ESP_ERROR_CHECK(gpio_config(&ledConfig));
     app_storage_init();
-    app_user_button_init();
+    last_sd_detect_level = state_inputs_init(sd_detect_isr);
 
     state_event_queue = xQueueCreate(STATE_EVENT_QUEUE_LEN,
                                      sizeof(state_event_t));
@@ -510,11 +454,11 @@ esp_err_t state_machine_start(void)
         return ESP_FAIL;
     }
 
-    if (state_machine_post_event(SM_BOOT_EVENT, ESP_OK) != ESP_OK) {
+    if (state_machine_notify(SM_BOOT_EVENT, ESP_OK) != ESP_OK) {
         return ESP_FAIL;
     }
 
-    if (xTaskCreatePinnedToCore(state_machine_task, "State_Task", 3072,
+    if (xTaskCreatePinnedToCore(state_machine_task, "State_Task", STATE_TASK_STACK_BYTES,
                                 NULL, 2, &state_task_handle,
                                 TASK_ASSIGNED_CORE) != pdPASS) {
         ESP_LOGE(TAG_APP, "State task creation failed");
@@ -546,7 +490,7 @@ static void IRAM_ATTR sd_detect_isr(void *arg)
     }
 }
 
-static state_cause_t pipeline_event_to_cause(ecg_pipeline_event_t event)
+static state_machine_event_t pipeline_event_to_cause(ecg_pipeline_event_t event)
 {
     switch (event) {
     case ECG_PIPELINE_EVENT_SD_FAULT:     return SM_SD_FAIL_EVENT;
@@ -568,17 +512,17 @@ static void pipeline_event_handler(ecg_pipeline_event_t event, esp_err_t error,
                  esp_err_to_name(error));
         return;
     }
-    (void)state_machine_post_event(pipeline_event_to_cause(event), error);
+    (void)state_machine_notify(pipeline_event_to_cause(event), error);
 }
 
 static void ble_command_handler(ecg_ble_command_t command)
 {
     switch (command) {
     case ECG_BLE_COMMAND_START:
-        (void)state_machine_post_event(SM_BLE_START_CMD_EVENT, ESP_OK);
+        (void)state_machine_notify(SM_BLE_START_CMD_EVENT, ESP_OK);
         break;
     case ECG_BLE_COMMAND_STOP:
-        (void)state_machine_post_event(SM_BLE_STOP_CMD_EVENT, ESP_OK);
+        (void)state_machine_notify(SM_BLE_STOP_CMD_EVENT, ESP_OK);
         break;
     default:
         break;

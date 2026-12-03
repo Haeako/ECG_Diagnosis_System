@@ -33,14 +33,16 @@ typedef struct {
  * Reopening a FAT file for every 16 samples cannot sustain a 360 Hz CSV. */
 static sd_cached_file_t cached_files[2];
 
-static void close_cached_file(sd_cached_file_t *cached)
+static esp_err_t close_cached_file(sd_cached_file_t *cached)
 {
+    esp_err_t result = ESP_OK;
     if (cached->file != NULL) {
-        fflush(cached->file);
-        fclose(cached->file);
+        if (fflush(cached->file) != 0) result = ESP_FAIL;
+        if (fclose(cached->file) != 0) result = ESP_FAIL;
         cached->file = NULL;
     }
     cached->path[0] = '\0';
+    return result;
 }
 
 static sd_cached_file_t *cached_file_for_path(const char *filename,
@@ -169,10 +171,18 @@ esp_err_t sd_spi_try_write(const char *filename, const void *data, size_t len)
     return sd_spi_write_internal(filename, data, len, false);
 }
 
+esp_err_t sd_spi_close_files(void)
+{
+    esp_err_t first = close_cached_file(&cached_files[0]);
+    esp_err_t second = close_cached_file(&cached_files[1]);
+    return first == ESP_OK && second == ESP_OK ? ESP_OK : ESP_FAIL;
+}
+
 void sd_spi_close(void)
 {
-    close_cached_file(&cached_files[0]);
-    close_cached_file(&cached_files[1]);
+    if (sd_spi_close_files() != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to flush/close recording files");
+    }
 
     if (card != NULL) {
         esp_vfs_fat_sdcard_unmount("/sdcard", card);

@@ -24,8 +24,10 @@ bool app_recovery_health_check(gpio_num_t sd_detect_pin, int present_level,
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         return false;
     }
-    if (uxTaskGetStackHighWaterMark(NULL) < minimum_stack_words) {
-        ESP_LOGE(TAG, "Health[%s]: low state task stack", context);
+    UBaseType_t stack_free = uxTaskGetStackHighWaterMark(NULL);
+    if (stack_free < minimum_stack_words) {
+        ESP_LOGE(TAG, "Health[%s]: low state task stack: minimum_free=%u required=%u bytes",
+                 context, (unsigned)stack_free, (unsigned)minimum_stack_words);
         return false;
     }
     return gpio_get_level(sd_detect_pin) == present_level;

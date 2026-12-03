@@ -1,0 +1,7 @@
+build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/main/Kconfig.projbuild
+__pycache__/
+result/*
+!result/README.md
