@@ -1,7 +1,0 @@
-cmake_minimum_required(VERSION 3.16)
-get_filename_component(ECG_DEVICE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../device_size/firmware_ws" ABSOLUTE)
-set(ENV{T10_DEVICE_ROOT} "${ECG_DEVICE_ROOT}")
-file(WRITE "${CMAKE_CURRENT_LIST_DIR}/main/Kconfig.projbuild" "source \"${ECG_DEVICE_ROOT}/main/Kconfig.projbuild\"\n")
-include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-idf_build_set_property(MINIMAL_BUILD ON)
-project(T10_full_pipeline)

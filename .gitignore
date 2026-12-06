@@ -31,3 +31,6 @@ AGENT.md
 /T11/.cache
 /T11/.eval_deps
 .cache/*
+T11/captures/*
+T11/data/*
+T11/results/*

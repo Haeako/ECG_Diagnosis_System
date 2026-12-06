@@ -77,6 +77,8 @@ typedef struct __attribute__((packed)) {
 #define ECG_BLE_EVENT_AF_CONFIRM (1U << 2)
 #define ECG_BLE_EVENT_AF_NEW     (1U << 3)
 #define ECG_BLE_EVENT_BAD_SQI    (1U << 4)
+#define ECG_BLE_EVENT_AF_VALID   (1U << 5)
+#define ECG_BLE_EVENT_AF_VALIDITY_PRESENT (1U << 6)
 
 _Static_assert(sizeof(ecg_ble_batch_packet_t) == 208U, "BLE batch layout");
 _Static_assert(sizeof(ecg_ble_event_packet_t) == 24U, "BLE microsecond event layout");
@@ -492,6 +494,10 @@ void ecg_ble_notify(const ecg_record_t *sample)
         .af_score = sample->af_score,
         .af_event_id = sample->af_event_id,
     };
+    /* Presence distinguishes an invalid AF window from older firmware that
+     * does not report validity. Applies to both v5 and the v1 MTU fallback. */
+    event.flags |= ECG_BLE_EVENT_AF_VALIDITY_PRESENT;
+    if (sample->af_valid) event.flags |= ECG_BLE_EVENT_AF_VALID;
     if (sample->is_peak) event.flags |= ECG_BLE_EVENT_R_PEAK;
     if (sample->af_raw_prediction) event.flags |= ECG_BLE_EVENT_AF_RAW;
     if (sample->af_confirmed) event.flags |= ECG_BLE_EVENT_AF_CONFIRM;

@@ -1,17 +1,13 @@
 # T10 results
 
-Each run creates its own `YYYYMMDD_HHMMSS` directory. The laptop measures elapsed time and saves serial logs. The ESP stores compact CSV checkpoints and final counters on SD; it generates no JSON report. The production server receives BLE and stores the session normally.
+New runs use the normal firmware without wrappers. The laptop stores stopwatch checkpoints and read-only serial logs. Afterward it analyzes the ordinary SD CSV files and the server SQLite session.
 
-From the `T10` directory, start detection and insert the SD card:
+From the `T10` directory:
 
 ```powershell
 python .\verify_sd.py --run result/YYYYMMDD_HHMMSS --wait
 ```
 
-Or specify the card drive:
+Insert SD when prompted. Or specify `--card E:/`. Use `--database D:/data/ecg-live.sqlite3` for another database file, and `--sd-session 0B2B` when automatic SD matching is ambiguous.
 
-```powershell
-python .\verify_sd.py --run result/YYYYMMDD_HHMMSS --card E:/
-```
-
-The PC matches the run token, reads the SD files, queries SQLite, and generates `REPORT.md` and `report.json`. Clean short runs receive `SHORT_VALIDATION`. Missing checkpoints, a missing final CSV record, or errors prevent PASS.
+Read `REPORT.md` and `report.json`. Short matching runs receive `SHORT_VALIDATION`. Full matching runs receive `DATA_MATCH_TIMING_UNVERIFIED`; packet reception timing includes BLE latency. Errors or missing data produce `FAIL`.

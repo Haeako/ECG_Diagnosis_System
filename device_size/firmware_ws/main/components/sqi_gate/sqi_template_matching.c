@@ -29,7 +29,17 @@ static bool beat_bounds(uint32_t peak_ms,
     return true;
 }
 
-float sqi_template_average_correlation(const int16_t *samples,
+static float sample_value(const int16_t *samples, const float *normalized,
+                          uint32_t index)
+{
+    if (normalized == NULL) return (float)samples[index];
+    float value = normalized[index] * 200.0f;
+    if (value > 32767.0f) value = 32767.0f;
+    if (value < -32768.0f) value = -32768.0f;
+    return (float)(int16_t)(value >= 0 ? value + 0.5f : value - 0.5f);
+}
+
+static float average_correlation(const int16_t *samples, const float *normalized,
                                        uint16_t sample_count,
                                        uint32_t sample_rate_hz,
                                        const uint32_t *peak_ms,
@@ -37,7 +47,7 @@ float sqi_template_average_correlation(const int16_t *samples,
                                        uint32_t window_start_ms,
                                        uint32_t median_rr_ms)
 {
-    if (samples == NULL || peak_ms == NULL || sample_rate_hz == 0U) return NAN;
+    if ((samples == NULL && normalized == NULL) || peak_ms == NULL || sample_rate_hz == 0U) return NAN;
 
     uint64_t requested = ((uint64_t)median_rr_ms * sample_rate_hz + 500U) / 1000U;
     if(requested > SQI_MAX_BEAT_SAMPLES) return NAN;
@@ -53,7 +63,7 @@ float sqi_template_average_correlation(const int16_t *samples,
             continue;
         }
         for (uint32_t i = 0U; i < beat_samples; ++i) {
-            beat_template[i] += (float)samples[start + i];
+            beat_template[i] += sample_value(samples, normalized, start + i);
         }
         ++valid_beats;
     }
@@ -75,7 +85,7 @@ float sqi_template_average_correlation(const int16_t *samples,
         double beat_sum = 0.0;
         double template_sum = 0.0;
         for (uint32_t i = 0U; i < beat_samples; ++i) {
-            beat_sum += (double)samples[start + i];
+            beat_sum += (double)sample_value(samples, normalized, start + i);
             template_sum += (double)beat_template[i];
         }
         double beat_mean = beat_sum / (double)beat_samples;
@@ -84,7 +94,7 @@ float sqi_template_average_correlation(const int16_t *samples,
         double beat_energy = 0.0;
         double template_energy = 0.0;
         for (uint32_t i = 0U; i < beat_samples; ++i) {
-            double x = (double)samples[start + i] - beat_mean;
+            double x = (double)sample_value(samples, normalized, start + i) - beat_mean;
             double y = (double)beat_template[i] - template_mean;
             covariance += x * y;
             beat_energy += x * x;
@@ -97,4 +107,24 @@ float sqi_template_average_correlation(const int16_t *samples,
     }
     if (correlation_count < SQI_MIN_BEATS) return NAN;
     return correlation_sum / (float)correlation_count;
+}
+
+float sqi_template_average_correlation(const int16_t *samples,
+    uint16_t count, uint32_t fs, const uint32_t *peaks, uint8_t peak_count,
+    uint32_t start_ms, uint32_t median_rr_ms)
+{
+    return average_correlation(samples, NULL, count, fs, peaks, peak_count,
+                               start_ms, median_rr_ms);
+}
+
+float sqi_template_average_correlation_f32(const float *samples,
+    uint16_t count, uint32_t fs, const uint32_t *peaks, uint8_t peak_count,
+    uint32_t start_ms, uint32_t median_rr_ms)
+{
+    if (samples == NULL) return NAN;
+    for (uint16_t i = 0; i < count; ++i) {
+        if (!isfinite(samples[i] * 200.0f)) return NAN;
+    }
+    return average_correlation(NULL, samples, count, fs, peaks, peak_count,
+                               start_ms, median_rr_ms);
 }

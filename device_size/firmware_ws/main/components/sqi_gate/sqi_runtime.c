@@ -25,13 +25,15 @@
 #define SQI_MIN_PEAKS               3U
 #define SQI_CORRELATION_THRESHOLD   0.66f
 
-#define VALID_SAMPLE(x) (x >= SQI_WINDOW_SAMPLES - 1U)
+#define VALID_SAMPLE(x) ((x) == SQI_WINDOW_SAMPLES)
 
 typedef struct {
     uint32_t window_start_ms;
     uint32_t window_id;
     uint16_t sample_count;
-    int16_t samples[SQI_WINDOW_SAMPLES];
+    /* Borrow the completed QRS window during this synchronous evaluation.
+     * ECG_DSP owns it and cannot advance/move it until this call returns. */
+    const float *samples;
     uint32_t peak_ms[SQI_MAX_PEAKS];
     uint8_t peak_count;
     bool peak_overflow;
@@ -81,7 +83,7 @@ static ecg_sqi_result_t evaluate_window(void)
     if (rules.rr_ratio_passed) result.rule_mask |= ECG_SQI_RULE_RR_RATIO_PASS;
     if (!rules.passed) return result;
 
-    float correlation = sqi_template_average_correlation(
+    float correlation = sqi_template_average_correlation_f32(
         state.samples, state.sample_count, SQI_SAMPLE_RATE_HZ,
         state.peak_ms, state.peak_count, state.window_start_ms,
         rules.median_rr_ms);
@@ -123,17 +125,15 @@ ecg_sqi_result_t sqi_runtime_evaluate_window(const float *samples,
     for (size_t i = 0; i < SQI_WINDOW_SAMPLES; ++i) {
         float value = samples[i] * 200.0f;
         if (!isfinite(value)) return state.latest;
-        /* Bound before conversion: float-to-int overflow is undefined in C. */
-        if (value > 32767.0f) value = 32767.0f;
-        if (value < -32768.0f) value = -32768.0f;
-        state.samples[i] = (int16_t)(value >= 0 ? value + 0.5f : value - 0.5f);
     }
+    state.samples = samples;
     state.peak_overflow = count > SQI_MAX_PEAKS;
     state.peak_count = count > SQI_MAX_PEAKS ? SQI_MAX_PEAKS : (uint8_t)count;
     for (size_t i = 0; i < state.peak_count; ++i) {
         state.peak_ms[i] = start_ms + ((uint32_t)peaks[i] * 1000U + 180U) / 360U;
     }
     state.latest = evaluate_window();
+    state.samples = NULL;
 #ifdef ESP_PLATFORM
     state.latest.finalize_us = (uint32_t)(esp_timer_get_time() - started);
 #endif

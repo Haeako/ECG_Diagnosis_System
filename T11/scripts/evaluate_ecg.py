@@ -16,7 +16,11 @@ def read_column(path, column, delimiter=",", allow_empty=False):
         reader = csv.DictReader(stream, delimiter=delimiter)
         if not reader.fieldnames or column not in reader.fieldnames:
             raise ValueError(f"{path}: missing column {column!r}; available: {reader.fieldnames}")
-        values = np.array([float(row[column]) for row in reader], dtype=float)
+        # BLE exports mix waveform, analysis events and battery rows. Select
+        # waveform rows for both signal and timestamp, preserving every sample.
+        ble_export = "type" in reader.fieldnames and "value" in reader.fieldnames
+        values = np.array([float(row[column]) for row in reader
+                           if (not ble_export or row["type"] == "waveform")], dtype=float)
     if (not len(values) and not allow_empty) or not np.all(np.isfinite(values)):
         raise ValueError(f"{path}: empty column or NaN/Inf; fix missing samples before evaluation")
     return values
@@ -157,8 +161,8 @@ def parser_args():
     parser.add_argument("--timestamp-tolerance", type=float, default=.05, help="Allowed relative sample interval variation")
     parser.add_argument("--capture-fs", type=float)
     parser.add_argument("--delimiter", default=",")
-    parser.add_argument("--metadata", type=Path, default=ROOT / "main/ecg.json")
-    parser.add_argument("--dac-bin", type=Path, default=ROOT / "main/ecg.bin")
+    parser.add_argument("--metadata", type=Path, default=ROOT / "DAC_firmware/main/ecg.json")
+    parser.add_argument("--dac-bin", type=Path, default=ROOT / "DAC_firmware/main/ecg.bin")
     parser.add_argument("--reference", type=Path, help="Optional CSV in ECG mV, instead of decoded DAC bytes")
     parser.add_argument("--reference-column", default="ecg_mv")
     parser.add_argument("--reference-start", type=float, default=0., help="Expected capture start within reference, seconds")

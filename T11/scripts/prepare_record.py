@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--start", type=float, default=0, help="Start time in seconds")
     parser.add_argument("--seconds", type=float, help="Default: remainder of record")
     parser.add_argument("--span-mv", type=float, default=10, help="Full-scale ECG span in mV")
-    parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "main")
+    parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "DAC_firmware/main")
     args = parser.parse_args()
     if (not math.isfinite(args.span_mv) or args.span_mv <= 0 or
             not math.isfinite(args.start) or args.start < 0 or args.channel < 0 or
@@ -34,8 +34,9 @@ def main():
         parser.error("Require positive finite span/duration, nonnegative start/channel")
     import wfdb
     # Pin the dataset version so playback remains reproducible.
-    record_path = args.record if args.local else f"physionet://mitdb/1.0.0/{args.record}"
-    header = wfdb.rdheader(record_path)
+    record_path = args.record
+    source_options = {} if args.local else {"pn_dir": "mitdb/1.0.0"}
+    header = wfdb.rdheader(record_path, **source_options)
     if header.fs != 360:
         parser.error(f"Expected 360 Hz; got {header.fs}. Resampling is not implicit.")
     if args.channel >= header.n_sig:
@@ -44,7 +45,7 @@ def main():
     end = header.sig_len if args.seconds is None else min(header.sig_len, start + round(args.seconds * 360))
     if start >= end:
         parser.error("Empty selection")
-    record = wfdb.rdrecord(record_path, sampfrom=start, sampto=end, channels=[args.channel])
+    record = wfdb.rdrecord(record_path, sampfrom=start, sampto=end, channels=[args.channel], **source_options)
     if record.units[0] != "mV":
         parser.error(f"Expected mV; got {record.units[0]}")
     payload, clipped = quantize(record.p_signal[:, 0], args.span_mv)

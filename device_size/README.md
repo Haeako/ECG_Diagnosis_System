@@ -113,3 +113,17 @@ failures. Accepted notifications are not an end-to-end acknowledgement.
 STOP drains queued records and flushes partial packets; indication sends wait
 for confirmation through indication_done. Full-board sustained timing, BLE
 reception and SD persistence still require validation on hardware.
+
+### AF validity in BLE analysis events
+
+For type 2 events (v5 and the v1 MTU fallback), flags at byte offset 2
+include bit 6 (`0x40`): AF validity is transmitted, and bit 5 (`0x20`):
+the current AF result is valid. Packet sizes and existing flag bits are unchanged.
+Receivers should show Unknown when bit 6 is absent, and insufficient data
+when bit 6 is present but bit 5 is clear. When valid, bit 1 (`0x02`) is
+the raw AF prediction for the RR window; bit 2 (`0x04`) remains the
+confirmed result. Validity alone does not indicate AF.
+
+Example decoder: `afValid = (flags & 0x40) ? Boolean(flags & 0x20) : null`.
+The receiver must replace its legacy unconditional ?BLE v1 does not transmit
+AF validity? message with this check.

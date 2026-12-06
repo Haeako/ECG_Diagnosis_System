@@ -1,0 +1,12 @@
+menu "T11 DAC output"
+
+config ECG_DAC_MEAN_TEST
+    bool "Test mode: hold DAC midpoint continuously"
+    default y
+    help
+        Output DAC code 128 on GPIO25 continuously to measure input bias
+        and idle noise. No ECG data or playback timer is used.
+        Disable to wait 10 seconds, play the embedded ECG once at 360 Hz,
+        then return to midpoint until reset.
+
+endmenu

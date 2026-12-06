@@ -1,73 +1,75 @@
-# Test 11: Phát MIT-DB và so sánh tín hiệu thu lại
+# T11 — phát DAC, thu BLE, đánh giá ECG
 
-## Mục tiêu và phép đo
+Dùng một entry point: **`python T11/eval.py`** tại thư mục project. Các script phân tích từng bản thu cũ được giữ để truy vết; quy trình hiện tại dùng lệnh bên dưới.
 
-Phát một đoạn MIT-BIH Arrhythmia Database (MIT-DB) qua ESP32 DAC → mạch giảm áp → đầu vào ECG trên breadboard → bộ thu ECG. So sánh tín hiệu thu lại với đúng đoạn dữ liệu đã phát để đánh giá độ trung thực của toàn chuỗi bằng **RMSE (mV)**. Đây là test dạng sóng, không đánh giá độ chính xác chẩn đoán.
+## Bộ dữ liệu
 
-- Reference chính: tín hiệu MIT-DB gốc, cùng record, channel và khoảng thời gian phát. RMSE này bao gồm sai số lượng tử DAC và sai số của chuỗi phần cứng.
-- Reference phụ: các mã DAC trong `ecg.bin` quy đổi về mV, giúp tách ảnh hưởng lượng tử hóa khỏi sai số còn lại của chuỗi.
-- Căn chỉnh độ trễ và đưa hai tín hiệu về cùng tần số lấy mẫu trước khi tính `RMSE = sqrt(mean((capture_mv - reference_mv)^2))`. Script thực hiện resample và căn chỉnh theo độ trễ nguyên mẫu ở 360 Hz; không sửa drift đồng hồ theo thời gian.
-- Kết quả chính dùng gain/offset được hiệu chuẩn độc lập, giữ cố định giữa các lần đo. `--fit-map` chỉ là kết quả phụ về hình dạng vì tự khớp theo reference sẽ loại bỏ sai số gain/offset.
+| Record | Vai trò | Lead | Thời lượng |
+|---|---|---|---|
+| 100 | Nhịp xoang, PAC/PVC đơn lẻ; đối chứng không AF | MLII, channel 0 | 650.000 mẫu / 360 Hz = 1.805,556 s |
+| 202 | Chuyển tiếp nhịp xoang / AF / flutter | MLII, channel 0 | Như trên |
+| 203 | AF / flutter / VT, tín hiệu khó và nhiễu | MLII, channel 0 | Như trên |
+| 208 | PVC / fusion / trigeminy, đối chứng không AF | MLII, channel 0 | Như trên |
 
-## Quy trình test và xử lý nhiễu breadboard
+Nguồn: [MIT-BIH Arrhythmia Database 1.0.0](https://physionet.org/content/mitdb/1.0.0/). GT đọc trực tiếp annotation `.atr`. Beat `A` là PAC; GT AFib là rhythm `(AFIB`. `(AFL` là flutter, được tính âm tính trong bài toán AFib.
 
-1. Bắt đầu với record `100`, channel `0`, đoạn 60 giây từ giây 30. Giữ nguyên đoạn phát, gain, nguồn và cách đi dây trong các lần so sánh. Kiểm tra `clipped_samples` trong `main/ecg.json` bằng 0; nếu khác 0, tăng span rồi chuẩn bị/nạp lại.
-2. Hiệu chuẩn phép đổi đơn vị thu sang ECG mV bằng các mức/tín hiệu đã biết trong dải làm việc. Không dùng gain/offset tự fit trên đoạn test làm hệ số hiệu chuẩn chính.
-3. Đo nền khi DAC giữ mức giữa và đầu vào vẫn nối qua cùng mạch giảm áp; giữ nguyên cấu hình thu. Ghi độ lệch chuẩn/RMS sau trừ trung bình để ước lượng nền nhiễu của chuỗi. Không dùng bản thu nền phẳng với `evaluate_ecg.py` vì script cần dạng sóng để căn chỉnh.
-4. Thu cùng đoạn MIT-DB ít nhất 3 lần. Dùng dây ngắn, cố định tiếp xúc breadboard, nối mass có chủ đích và giảm diện tích vòng dây tín hiệu–mass. Ghi lại nguồn cấp và cấu hình dây để so sánh trước/sau khi sửa phần cứng.
-5. Thu một đoạn liên tục nằm trong một vòng phát, tránh điểm nối cuối–đầu record. Ghi thời điểm bắt đầu tương đối với đoạn phát; nếu bắt đầu ở giây thứ 10 của đoạn đã chọn, dùng `--reference-start 10`. Script mặc định chỉ tìm độ trễ trong ±2 giây, không tự tìm vị trí bất kỳ trong cả record.
-6. Tính RMSE trên dữ liệu thu giữ nguyên nhiễu, với mapping cố định. Kiểm tra đồ thị chồng tín hiệu, clipping, mất mẫu và lệch dần theo thời gian trước khi diễn giải chỉ số. Timestamp không đều/mất mẫu phải được xử lý hoặc chia đoạn rõ ràng, không xóa hàng rồi coi dữ liệu vẫn đều.
+Cùng span **10 mV**, mapping `round(127.5 + ECG_mV × 255 / 10)`. Cả bốn bundle đã chuẩn bị có **0 mẫu clipping**. Metadata và SHA256 nằm trong `data/playback/RECORD/bundle.json` và `data/suite.json`.
 
-Nếu cần đánh giá hiệu quả lọc, báo cáo riêng RMSE trước/sau lọc, ghi rõ bộ lọc, dải tần và độ trễ. Chỉ so sánh trong cùng dải tần khi reference và capture được xử lý nhất quán; RMSE sau lọc không thay thế kết quả toàn chuỗi ban đầu. Script hiện chưa có tùy chọn lọc dạng sóng để tính RMSE; bộ lọc nội bộ chỉ phục vụ tìm đỉnh.
-
-Chưa đặt ngưỡng pass/fail tùy ý: ghi RMSE từng lần, trung bình và khoảng min–max, cùng mức nhiễu nền; sau đó đối chiếu yêu cầu sai số của hệ thống. Không trừ trực tiếp RMS nhiễu nền khỏi RMSE.
-
-## Lệnh chạy
-
-Chạy PowerShell tại thư mục project. Ví dụ dùng MIT-DB đã tải về `D:\datasets\mitdb` với các file `100.hea`, `100.dat`, `100.atr`; thay đường dẫn và cổng COM theo máy.
+## Chuẩn bị
 
 ```powershell
-Set-Location D:\DOC\ECG_Diagnosis_System\T11\hardware_eval\Playback_DAC
-python -m pip install -r requirements.txt -r requirements-eval.txt
-python scripts/prepare_record.py D:/datasets/mitdb/100 --local --channel 0 --start 30 --seconds 60 --span-mv 10
-python scripts/export_reference.py --local D:/datasets/mitdb/100
+Set-Location D:\DOC\ECG_Diagnosis_System
+python T11/eval.py prepare --download
 ```
 
-Trong ESP-IDF terminal, build và nạp board phát:
+Script tự dùng Python hiện có tại `.cache/deploy_split/server/server_size/.venv` nếu Python hiện tại thiếu thư viện. WFDB bổ sung hiện đặt riêng trong `T11/.eval_deps`. Không sửa môi trường web đang chạy. Máy khác cài `T11/requirements.txt` trong môi trường phân tích riêng; inference còn cần PyTorch/PyWavelets và frozen weights của deployment server.
+
+## Thu tự động
+
+Gateway đang chạy tại `http://127.0.0.1:8765`, board thu nối BLE và đang dừng thu. Đóng serial monitor **DAC COM18**. Chế độ DAC PLAY_ONCE (`CONFIG_ECG_DAC_MEAN_TEST` tắt).
 
 ```powershell
-idf.py set-target esp32
-idf.py build
-idf.py -p COM5 flash monitor
+python T11/eval.py capture --dac-port COM18 --interval-seconds 180 --run-dir T11/captures/my_run
 ```
 
-Thu tín hiệu bằng công cụ của bộ thu ECG, lưu `captures/100_run1.csv`. Các script ở đây chưa điều khiển bộ thu hoặc xuất CSV từ board. CSV cần header `time_s,signal`; `time_s` tính bằng giây, `signal` là giá trị thu trước quy đổi. Có thể dùng tên cột khác qua `--time-column` và `--signal-column`. Nếu không có timestamp, bỏ `--time-column` và dùng `--capture-fs` với tần số lấy mẫu thực tế.
+1. Reset và xác minh USB board có project `Playback_DAC` trước khi nạp.
+2. Build từng bundle qua `ECG_RECORD_DIR`, không ghi đè dữ liệu trong `DAC_firmware/main`.
+3. Nạp DAC, giữ bootloader; START bộ thu qua gateway, thu nền 12 giây, rồi reset DAC một lần.
+4. DAC giữ midpoint 10 giây, phát toàn record đúng một lần, rồi giữ midpoint. Xác minh record, số mẫu và SHA256 qua serial. Serial ghi liên tục, tổng kết mỗi 180 giây (cho phép 120–300).
+5. Thu thêm 15 giây sau thông báo hoàn tất, STOP, xuất CSV và đánh giá trước khi chuyển record.
 
-Lệnh dưới dùng CSV đã quy đổi sẵn về ECG mV, vì vậy `--scale 1 --offset 0`. Nếu CSV còn ở ADC count hoặc volt, thay hai giá trị bằng hệ số hiệu chuẩn thực tế theo `capture_mv = signal * scale + offset`.
+Bốn bản mất khoảng hai giờ, cộng build/nạp/đánh giá. Không sửa firmware board thu. Khi BLE ngắt, mất mẫu, DAC reset/abort hay sai hash, run dừng và giữ log.
+
+`run.json` ghi PID, phase, session và serial gần nhất. Mỗi record có `serial.log`, `checks.jsonl`, `build.log`, `flash.log`, `evaluation.log`. Kiểm tra tiến trình thực còn sống trước khi tiếp tục phiên; không chạy trùng theo file trạng thái cũ. Mỗi run dùng thư mục mới. Packet gốc vẫn nằm trong SQLite của gateway; CSV xuất sau STOP.
+
+## Đánh giá CSV
 
 ```powershell
-python scripts/evaluate_ecg.py captures/100_run1.csv --time-column time_s --signal-column signal --scale 1 --offset 0 --reference main/ecg_reference.csv --reference-peaks main/ecg_rpeaks.csv --out results/100_run1_original
+python T11/eval.py evaluate T11/202.csv --record 202 --out T11/results/my_202
+python T11/eval.py evaluate CAPTURE.csv --record 203 --out T11/results/my_203 --segment-seconds 60
 ```
 
-So sánh phụ với reference lượng tử hóa DAC, dùng cùng hệ số hiệu chuẩn:
+CSV gateway chứa waveform/event, cột `type,timestamp_ms,value,flags,...,af_valid`. Timestamp phải đều 1/360 s; file mất mẫu bị từ chối. Validity theo bit 6 hiện diện, bit 5 hợp lệ; CSV cũ không truyền validity giữ unknown.
+
+Mặc định chạy frozen model và threshold deployment, không huấn luyện/tuning theo GT. `--models none` chỉ tính waveform/RR, AF server unavailable. Cache kiểm tra hash dữ liệu/model/mã nguồn/cửa sổ.
+
+## Chỉ số
+
+- **Một RMSE (mV):** khớp gain/offset một lần cho cả record, căn chỉnh độ trễ và bù drift tuyến tính hai clock, tính trên mẫu thực sự chồng lấp, không lọc thêm. Đây là RMSE hình dạng, loại bỏ sai số gain/offset vì chưa có hiệu chuẩn ADC → ECG mV độc lập. Không ngoại suy đầu/cuối thiếu. Có hiệu chuẩn thì dùng `--scale SCALE --offset OFFSET`.
+- **F1 AFib / recall AFib:** server chạy cửa sổ 10 giây ở lưới mẫu thu nguyên bản; GT dương nếu có bất kỳ `(AFIB` trong cửa sổ, loại unknown. Không GT AF và không dự đoán AF thì F1/recall N/A, không phải 100%. AF raw/confirmed của board báo riêng cùng validity unavailable.
+- **F1 RR:** R từ BLE ghép một-một với GT, tối đa ±50 ms. Khoảng RR đúng khi cả hai đầu mút ghép đúng và hai đỉnh phát hiện liền nhau. `F1 = 2 × TP_RR / (GT_RR + detected_RR)`. Không nội suy đỉnh hụt. Có thêm recall đỉnh R, số hụt/thừa và sai số RR.
+- **SQI và abnormal** báo riêng; AF/bệnh khác không tự động làm SQI xấu. `ABNORMAL ECG` là đầu ra thăm dò của mô hình, không thay GT bệnh.
+
+Output: `report.html`, `report.zip`, `metrics.json`, `summary.csv`, `windows_10s.csv`, `peak_matching.csv`, `rr_matching.csv`, `aligned.csv`, `alignment_minute.csv`, `overview.svg` và SVG 30/60 giây đủ mẫu. Vàng: GT AF/beat bất thường; vàng gạch: flutter; đỏ phía trên: AF mô hình; vòng đen: R hụt. Thu tự động có báo cáo tổng, AF/RR pooled theo TP/FN/FP, RMSE gộp theo số mẫu.
+
+## Kiểm thử và đo nền
 
 ```powershell
-python scripts/evaluate_ecg.py captures/100_run1.csv --time-column time_s --scale 1 --offset 0 --reference-peaks main/ecg_rpeaks.csv --out results/100_run1_dac
+python -m unittest discover -s T11/tests -p test_eval.py -v
 ```
 
-Đánh giá phụ sau khi tự khớp gain/offset:
+Test kiểm tra validity, N/A, mất mẫu, F1 RR, overlap không ngoại suy và bundle so với WFDB gốc. Dùng môi trường có đủ requirements.
 
-```powershell
-python scripts/evaluate_ecg.py captures/100_run1.csv --time-column time_s --fit-map --reference main/ecg_reference.csv --reference-peaks main/ecg_rpeaks.csv --out results/100_run1_fitted
-```
+Đo nền: bật TEST_MEAN trong `idf.py menuconfig` → T11 DAC output và build/flash lại; DAC giữ code 128. Có thể bỏ 2 giây quá độ đầu, tính RMS sau trừ mean. Không dùng evaluator căn chỉnh record cho nền phẳng. Giữ cùng dây/nguồn/bias khi so sánh. Xem [firmware DAC](DAC_firmware/README.md).
 
-Lặp lại với `100_run2.csv`, `100_run3.csv` và thư mục kết quả tương ứng. Mỗi lần đổi đoạn/record phải tạo lại reference và nạp lại firmware; lưu kèm `ecg.json`, reference và bản thu để tránh đánh giá nhầm dữ liệu.
-
-## Kết quả cần đọc
-
-- `metrics.json`: `waveform.rmse_mv` là RMSE chính của lệnh vừa chạy; xem thêm MAE, bias, correlation và NRMSE theo biên độ đỉnh–đỉnh của reference. NRMSE giữa các record có thể khác do biên độ reference khác nhau.
-- `comparison.png`: kiểm tra chồng dạng sóng và sai số; mặc định chỉ hiển thị 10 giây đầu, trong khi RMSE dùng toàn bộ phần giao nhau sau căn chỉnh. Dùng `--plot-seconds 60` để xem dài hơn.
-- `aligned.csv`: từng mẫu reference, capture đã quy đổi và sai số để kiểm tra thêm.
-- `beats.csv` và mục `r_peaks`: thông tin phụ về đỉnh/RR; detector của script là heuristic, không dùng các chỉ số này để kết luận độ chính xác chẩn đoán.
-
-Ghi kèm RMSE: record/lead, đoạn phát, span, số mẫu clipping, tần số thu, gain/offset hiệu chuẩn, độ trễ căn chỉnh, thời lượng giao nhau, cấu hình lọc/nguồn/dây và các cảnh báo trong `metrics.json`. RMSE sau căn chỉnh không đại diện cho độ trễ tuyệt đối của hệ thống.
+M?c ??nh tolerance gh?p GT l? ?150 ms; d?ng `--tolerance-ms 50` ?? ch?m ch?t h?n. ??y l? c?u h?nh evaluator, kh?ng ph?i firmware. C?c b?o c?o l?ch s? gi? nguy?n ng??ng ?? ghi trong metrics.json.

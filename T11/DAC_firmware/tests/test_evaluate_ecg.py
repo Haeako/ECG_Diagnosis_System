@@ -8,13 +8,27 @@ import unittest
 
 import numpy as np
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/evaluate_ecg.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/evaluate_ecg.py"
 spec = importlib.util.spec_from_file_location("evaluation", SCRIPT)
 evaluation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evaluation)
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_mixed_ble_csv_preserves_waveform_and_detects_gaps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ble.csv"
+            path.write_text("type,timestamp_ms,value\nwaveform,0,1\nevent,1,\n"
+                            "battery,2,\nwaveform,10,2\nwaveform,20,3\n")
+            args = SimpleNamespace(capture=path, signal_column="value", delimiter=",", capture_fs=None,
+                                   time_column="timestamp_ms", time_scale=.001, timestamp_tolerance=.05)
+            values, fs = evaluation.load_capture(args)
+            np.testing.assert_allclose(values, [1, 2, 3])
+            self.assertAlmostEqual(fs, 100)
+            path.write_text(path.read_text() + "waveform,40,4\n")
+            with self.assertRaisesRegex(ValueError, "dropouts"):
+                evaluation.load_capture(args)
+
     def test_lag_sign_polarity_and_offsets(self):
         x = np.random.default_rng(42).normal(size=2000)
         delayed = np.r_[np.zeros(37), -2 * x + 100]
