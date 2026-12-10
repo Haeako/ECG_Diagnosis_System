@@ -1,10 +1,8 @@
 #include "ecg_processor.h"
 #include "components/af_model/af_runtime.h"
-#include "components/sqi_gate/sqi_runtime.h"
 #include <string.h>
 #include "sample_clock.h"
 
-static ecg_sqi_result_t quality;
 static uint32_t last_peak_ms;
 static ecg_processor_stats_t stats;
 static bool timed;
@@ -24,15 +22,16 @@ static void results(ecg_record_t *r, af_runtime_result_t a)
     r->af_confirmed = a.confirmed;
     r->af_new_window = a.new_window;
     r->af_new_event = a.new_event;
-    r->sqi_score = quality.score;
-    r->sqi_status = quality.status;
-    r->sqi_rule_mask = quality.rule_mask;
-    r->sqi_heart_rate_bpm = quality.heart_rate_bpm;
-    r->sqi_max_rr_ms = quality.max_rr_ms;
-    r->sqi_rr_ratio_x1000 = quality.rr_ratio_x1000;
-    r->sqi_template_correlation_x1000 = quality.template_correlation_x1000;
-    r->sqi_window_id = quality.window_id;
-    r->sqi_finalize_us = quality.finalize_us;
+    /* Reserved legacy wire/CSV fields: SQI is computed only on the server. */
+    r->sqi_score = UINT8_MAX;
+    r->sqi_status = 2U; /* Not computed; never a device accept/reject decision. */
+    r->sqi_rule_mask = 0;
+    r->sqi_heart_rate_bpm = 0;
+    r->sqi_max_rr_ms = 0;
+    r->sqi_rr_ratio_x1000 = 0;
+    r->sqi_template_correlation_x1000 = -1000;
+    r->sqi_window_id = 0;
+    r->sqi_finalize_us = 0;
 }
 
 void ecg_processor_reset(uint32_t now_ms)
@@ -40,11 +39,6 @@ void ecg_processor_reset(uint32_t now_ms)
     timed=false;contiguous=0;
     ecg_signal_init(now_ms);
     af_runtime_reset();
-    sqi_runtime_reset(now_ms);
-    memset(&quality, 0, sizeof(quality));
-    quality.score = ECG_SQI_INSUFFICIENT_SCORE;
-    quality.status = ECG_SQI_INSUFFICIENT;
-    quality.template_correlation_x1000 = -1000;
     last_peak_ms = 0;
     memset(&stats, 0, sizeof(stats));
 }
@@ -58,14 +52,6 @@ static ecg_record_t ecg_processor_push(int raw_adc, uint32_t now_ms,
     if (w != NULL) {
         stats.qrs_windows++;
         uint32_t first=current_index-(ECG_WINDOW_SAMPLES-1U);
-        uint32_t window_start_ms=(uint32_t)((clock_epoch+ecg_sample_us((uint64_t)first+1U,360U))/1000U);
-        /* Same non-overlapping 10s SQI cadence; all R peaks of that window
-         * are available before evaluating its Orphanidou/template rules. */
-        if ((w->sequence & 1U) != 0U) {
-            quality = sqi_runtime_evaluate_window(w->samples, w->peaks,
-                w->peak_count, window_start_ms, (w->sequence + 1U) / 2U);
-            stats.sqi_windows++;
-        }
         for (size_t i = 0; i < w->peak_count; ++i) {
             if(contiguous<ECG_WINDOW_SAMPLES)break;
             if (w->peaks[i] < ECG_HOP_SAMPLES) continue;

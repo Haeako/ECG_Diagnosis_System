@@ -73,3 +73,29 @@ Test kiểm tra validity, N/A, mất mẫu, F1 RR, overlap không ngoại suy v�
 Đo nền: bật TEST_MEAN trong `idf.py menuconfig` → T11 DAC output và build/flash lại; DAC giữ code 128. Có thể bỏ 2 giây quá độ đầu, tính RMS sau trừ mean. Không dùng evaluator căn chỉnh record cho nền phẳng. Giữ cùng dây/nguồn/bias khi so sánh. Xem [firmware DAC](DAC_firmware/README.md).
 
 M?c ??nh tolerance gh?p GT l? ?150 ms; d?ng `--tolerance-ms 50` ?? ch?m ch?t h?n. ??y l? c?u h?nh evaluator, kh?ng ph?i firmware. C?c b?o c?o l?ch s? gi? nguy?n ng??ng ?? ghi trong metrics.json.
+
+## AAMI EC13 playback preparation
+
+```powershell
+python T11/eval.py prepare --dataset aami-ec13 --span-mv 10
+```
+
+Original, checksum-verified 720 Hz WFDB files: `T11/data/aami-ec13`.
+Prepared 360 Hz DAC bundles: `T11/data/playback/aami*`.
+Manifest: `T11/data/aami-ec13-suite.json`.
+
+All ten records are kept in full. The 30-second triangle prefix of `aami4*` remains intact. The website description conflicts with the downloaded headers: the .hea comments and gains specify `_d` as 2x and `_h` as 0.5x. Playback follows the original WFDB physical mV values, without swapping or renormalizing records. A common fixed span preserves these amplitude differences. The 720-to-360 Hz conversion uses an anti-alias polyphase FIR; reference.npy/CSV contain the exact resampled physical waveform before 8-bit quantization.
+
+To play one prepared record, in an ESP-IDF terminal:
+
+```powershell
+Set-Location D:\DOC\ECG_Diagnosis_System\T11\DAC_firmware
+idf.py -DECG_RECORD_DIR=D:/DOC/ECG_Diagnosis_System/T11/data/playback/aami3a build
+idf.py -p COM18 flash
+```
+
+Select PLAY_ONCE (disable TEST_MEAN) before building. Reset waits 10 seconds, plays once, then holds midpoint. These commands are manual; preparation does not flash or start acquisition.
+
+No official beat/rhythm annotation files are distributed with this collection. The annotated MITDB AF/RR evaluator intentionally refuses these bundles; do not present invented F1 or infer AF-negative GT from synthetic waveform names. A waveform-only capture analysis can compare against the prepared reference. Resampled 8-bit DAC testing does not establish compliance with the EC13 standard.
+
+Source and waveform caveats: https://physionet.org/content/aami-ec13/1.0.0/

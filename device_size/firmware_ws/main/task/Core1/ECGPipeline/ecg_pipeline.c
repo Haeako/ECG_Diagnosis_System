@@ -21,7 +21,6 @@
 #include "freertos/queue.h"
 #include "components/metrics/pipeline_metrics.h"
 #include "components/ring_buffer/ring_buffer.h"
-#include "components/sqi_gate/sqi_runtime.h"
 #include "drivers/adc/adc.h"
 #include "drivers/sd_spi/sd_spi.h"
 #include "drivers/timer/timer.h"
@@ -374,15 +373,11 @@ static void processed_sample(const ecg_record_t *sample, void *context)
 static void sd_write_task(void *pvParameters)
 {
     (void)pvParameters;
-    uint32_t last_logged_sqi_window = UINT32_MAX;
-    uint8_t last_logged_sqi_status = ECG_SQI_INSUFFICIENT;
     bool last_logged_af_confirmed = false;
     uint32_t logged_record_start_ms = 0;
     for (;;) {
         if (logged_record_start_ms != ecg_record_start_ms) {
             logged_record_start_ms = ecg_record_start_ms;
-            last_logged_sqi_window = UINT32_MAX;
-            last_logged_sqi_status = ECG_SQI_INSUFFICIENT;
             last_logged_af_confirmed = false;
         }
         size_t batch_len = 0, event_batch_len = 0;
@@ -437,18 +432,6 @@ static void sd_write_task(void *pvParameters)
             if (line_len > 0 && line_len < (int)(sizeof(sd_batch) - batch_len)) batch_len += line_len;
 
                 }
-            if (sample->sqi_status != ECG_SQI_INSUFFICIENT
-                && sample->sqi_window_id != last_logged_sqi_window) {
-                if (sample->sqi_status == ECG_SQI_UNUSABLE) {
-                    event_batch_len = append_event_row(sd_event_batch,
-                        sizeof(sd_event_batch), event_batch_len, "BAD_SQI", sample);
-                } else if (last_logged_sqi_status == ECG_SQI_UNUSABLE) {
-                    event_batch_len = append_event_row(sd_event_batch,
-                        sizeof(sd_event_batch), event_batch_len, "SQI_RECOVERED", sample);
-                }
-                last_logged_sqi_window = sample->sqi_window_id;
-                last_logged_sqi_status = sample->sqi_status;
-            }
             if (sample->af_new_event) {
                 event_batch_len = append_event_row(sd_event_batch,
                     sizeof(sd_event_batch), event_batch_len, "AF_SUSPECTED", sample);

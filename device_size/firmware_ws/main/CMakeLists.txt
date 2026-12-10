@@ -26,9 +26,6 @@ idf_component_register(
         "components/esp_ble/ecg_ble.c"
         "components/ring_buffer/ring_buffer.c"
         ${metrics_sources}
-        "components/sqi_gate/sqi_runtime.c"
-        "components/sqi_gate/sqi_orphanidou.c"
-        "components/sqi_gate/sqi_template_matching.c"
     INCLUDE_DIRS "." "task/Core1/ECGPipeline"
                  "task/Core1/ECGPipeline/ExFeature"
                  "task/Core0/StateMachine" "task/Core0/BLETransmit"

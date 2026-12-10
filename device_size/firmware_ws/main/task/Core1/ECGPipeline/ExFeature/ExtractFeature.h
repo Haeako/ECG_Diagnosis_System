@@ -28,10 +28,10 @@ typedef struct {
     uint16_t rr_interval_ms;
     uint16_t instant_bpm;
     uint16_t bpm;
-    /* 0..100; 255 means the 10-second SQI window is not ready. */
+    /* Legacy BLE/CSV slots only: device SQI disabled, score=255/status=2. */
     uint8_t sqi_score;
     uint8_t sqi_status;
-    /* Orphanidou shadow telemetry; it does not gate the ECG/AF path. */
+    /* Reserved quality fields; no device evaluation or quality events. */
     uint8_t sqi_rule_mask;
     uint16_t sqi_heart_rate_bpm;
     uint16_t sqi_max_rr_ms;

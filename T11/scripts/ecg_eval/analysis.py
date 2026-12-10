@@ -69,6 +69,8 @@ def align(reference,raw):
 
 def evaluate(args):
     source=args.capture.resolve();folder,info=bundle(args.record)
+    if info.get('ground_truth_available') is False:
+        raise ValueError('This dataset has no official beat/rhythm GT; the annotated MITDB evaluator cannot score AF/RR F1. Use the prepared waveform reference for waveform-only analysis.')
     tolerance_ms=getattr(args,'tolerance_ms',150.)
     if not np.isfinite(tolerance_ms) or tolerance_ms<=0:raise ValueError('tolerance-ms must be finite and positive')
     output=(args.out or ROOT/'results'/f'{source.stem}_record{args.record}').resolve();output.mkdir(parents=True,exist_ok=True)

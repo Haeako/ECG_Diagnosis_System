@@ -4,7 +4,7 @@
 void app_main(void)
 {
 #ifdef DEBUG
-    ESP_LOGW("ECG_MAIN", "DEPLOY: live ADC -> FastQRS + waveform SQI (Orphanidou/template) + AF; SD + real BLE");
+    ESP_LOGW("ECG_MAIN", "DEPLOY: live ADC -> FastQRS + AF ungated; SQI server-only; SD + real BLE");
 #endif
     if (state_machine_start() != ESP_OK) {
         ESP_LOGE("ECG_MAIN", "Application startup failed");

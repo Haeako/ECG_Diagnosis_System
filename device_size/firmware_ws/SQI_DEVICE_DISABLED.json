@@ -1,0 +1,55 @@
+{
+  "status": "PASS",
+  "device_sqi_enabled": false,
+  "server_sqi_only": true,
+  "firmware_build": "PASS",
+  "idf_version": "6.0.1",
+  "target": "esp32",
+  "active_sqi_translation_units": 0,
+  "linked_sqi_symbols": 0,
+  "sqi_workspace_allocation_removed_bytes": 59956,
+  "host_regression": [
+    {
+      "record": "A00001",
+      "adc_samples": 10800,
+      "rows": 10832,
+      "peak_events": 32,
+      "af_windows": 1,
+      "ecg_qrs_af_exact": true,
+      "disabled_sqi_sentinel_violations": 0
+    },
+    {
+      "record": "A00005",
+      "adc_samples": 21600,
+      "rows": 21699,
+      "peak_events": 99,
+      "af_windows": 5,
+      "ecg_qrs_af_exact": true,
+      "disabled_sqi_sentinel_violations": 0
+    }
+  ],
+  "compared_ecg_qrs_af_fields": 28,
+  "legacy_quality_telemetry": {
+    "score": 255,
+    "status": 2,
+    "meaning": "not computed on device"
+  },
+  "firmware_source_sha256": {
+    "main/CMakeLists.txt": "3be45458c04dfdf9e1cdfd6bfc9d90631b09ee88709368b1a3b7798963044d6b",
+    "main/main.c": "28d9a70c40d67eb8e8a7545e592ef2936f78915722e24569df42fcf7b7479e6b",
+    "main/components/processing/ecg_processor.c": "50fddd5d9c8d9a365a59aa8cb8730f82503383759cd2ab19414eb30bdd45a507",
+    "main/components/processing/ecg_processor.h": "af74ab502bb60cdca26cd30bc174d19dfa9509feeb175c8e9060b9f774f52c53",
+    "main/components/esp_ble/ecg_ble.c": "7c116e2995b703316eaf27084211ca2df49f9167455861f0dfeee3676b69828d",
+    "main/task/Core1/ECGPipeline/ecg_pipeline.c": "64644f32a316363a86cd13eed7107dec031a0781011e80608ae7df63547b69ca",
+    "main/task/Core1/ECGPipeline/ExFeature/ExtractFeature.h": "887f62a2b85d0ab128b1254c4ff64b2e2c6a138363f39f1ede00d9c86179095d"
+  },
+  "server_files_unchanged": true,
+  "server_path": "D:\\DOC\\ECG_Diagnosis_System\\server_size",
+  "binary_bytes": 708176,
+  "binary_sha256": "4b6a26231ae06e12e83af34045d5a4f5bc3a58154c07a8838b7b1e129d083df8",
+  "elf_sha256": "7f4c23e56514e5294f96454e0ad9f53db4c1ae6ef1262d8c3596dc0ebb01e49e",
+  "build_log_sha256": "cb657000c28472d4703c3a5fc20e9b708b09437870dc95d1188e3b398bda5416",
+  "replay_validation_sha256": "2ca2ea977fadb2599a32d5704827b2a0d01ec66b7c7746b021ee70d75f99b885",
+  "device_flashed": false,
+  "hardware_validation_performed": false
+}

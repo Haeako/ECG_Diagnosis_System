@@ -1,148 +1,77 @@
 #include "sqi_runtime.h"
-
+#include "sqi_fusion.h"
+#include "sqi_orphanidou.h"
 #include <math.h>
-#include <stdbool.h>
 #include <string.h>
-#include <stdlib.h>
-
 #ifdef ESP_PLATFORM
 #include "esp_timer.h"
-#ifdef DEBUG
-#include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #endif
-#endif
-
-#include "sqi_orphanidou.h"
-#include "sqi_template_matching.h"
-
-#define SQI_SAMPLE_RATE_HZ          360U
-#define SQI_WINDOW_MS               10000U
-#define SQI_WINDOW_SAMPLES          (SQI_SAMPLE_RATE_HZ * SQI_WINDOW_MS / 1000U)
-#define SQI_MAX_PEAKS               32U
-#define SQI_MIN_PEAKS               3U
-#define SQI_CORRELATION_THRESHOLD   0.66f
-
-#define VALID_SAMPLE(x) ((x) == SQI_WINDOW_SAMPLES)
-
-typedef struct {
-    uint32_t window_start_ms;
-    uint32_t window_id;
-    uint16_t sample_count;
-    /* Borrow the completed QRS window during this synchronous evaluation.
-     * ECG_DSP owns it and cannot advance/move it until this call returns. */
-    const float *samples;
-    uint32_t peak_ms[SQI_MAX_PEAKS];
-    uint8_t peak_count;
-    bool peak_overflow;
-    ecg_sqi_result_t latest;
-} sqi_runtime_state_t;
-
-static sqi_runtime_state_t state;
-
-static ecg_sqi_result_t unusable_result(void)
+static ecg_sqi_result_t latest;
+static ecg_sqi_result_t unavailable(uint32_t id)
 {
-    ecg_sqi_result_t result = {
-        .score = 0U,
-        .status = ECG_SQI_UNUSABLE,
-        .template_correlation_x1000 = -1000,
-        .window_id = state.window_id,
-    };
-    return result;
+    return (ecg_sqi_result_t){.score=ECG_SQI_INSUFFICIENT_SCORE,
+        .status=ECG_SQI_INSUFFICIENT,.template_correlation_x1000=-1000,
+        .window_id=id,.bsqi=NAN,.template_match=NAN,.fusion=NAN};
 }
-
 void sqi_runtime_reset(uint32_t now_ms)
 {
-    memset(&state, 0, sizeof(state));
-    state.window_start_ms = now_ms;
-    state.latest.score = ECG_SQI_INSUFFICIENT_SCORE;
-    state.latest.status = ECG_SQI_INSUFFICIENT;
-    state.latest.template_correlation_x1000 = -1000;
+    (void)now_ms; latest=unavailable(0);
+    bool ready=sqi_fusion_init();
+#ifdef ESP_PLATFORM
+    if(!ready) ESP_LOGE("SQI","%s allocation failed: %u bytes; quality unavailable",
+        SQI_FUSION_PROTOCOL,(unsigned)sqi_fusion_workspace_bytes());
+    else ESP_LOGI("SQI","protocol=%s window=10s hop=10s threshold=0.73 workspace=%u bytes; AF ungated",
+        SQI_FUSION_PROTOCOL,(unsigned)sqi_fusion_workspace_bytes());
+#else
+    (void)ready;
+#endif
 }
-
-static ecg_sqi_result_t evaluate_window(void)
-{
-    if (!VALID_SAMPLE(state.sample_count) || state.peak_count < SQI_MIN_PEAKS || state.peak_overflow) 
-    {
-        return unusable_result();
-    }
-
-    sqi_orphanidou_result_t rules = sqi_orphanidou_evaluate(
-        state.peak_ms, state.peak_count);
-    ecg_sqi_result_t result = unusable_result();
-    result.heart_rate_bpm = rules.heart_rate_bpm;
-    result.max_rr_ms = rules.max_rr_ms > UINT16_MAX
-        ? UINT16_MAX : (uint16_t)rules.max_rr_ms;
-    float ratio_x1000 = rules.rr_ratio * 1000.0f;
-    result.rr_ratio_x1000 = ratio_x1000 > (float)UINT16_MAX
-        ? UINT16_MAX : (uint16_t)(ratio_x1000 + 0.5f);
-    if (rules.heart_rate_passed) result.rule_mask |= ECG_SQI_RULE_HR_PASS;
-    if (rules.max_rr_passed) result.rule_mask |= ECG_SQI_RULE_MAX_RR_PASS;
-    if (rules.rr_ratio_passed) result.rule_mask |= ECG_SQI_RULE_RR_RATIO_PASS;
-    if (!rules.passed) return result;
-
-    float correlation = sqi_template_average_correlation_f32(
-        state.samples, state.sample_count, SQI_SAMPLE_RATE_HZ,
-        state.peak_ms, state.peak_count, state.window_start_ms,
-        rules.median_rr_ms);
-    if (!isfinite(correlation)) return result;
-    if (correlation < 0.0f) correlation = 0.0f;
-    if (correlation > 1.0f) correlation = 1.0f;
-
-    result.score = (uint8_t)(correlation * 100.0f + 0.5f);
-    result.template_correlation_x1000 =
-        (int16_t)(correlation * 1000.0f + 0.5f);
-    if (correlation >= SQI_CORRELATION_THRESHOLD) {
-        result.rule_mask |= ECG_SQI_RULE_TEMPLATE_PASS;
-        result.status = ECG_SQI_USABLE;
-    }
-    return result;
-}
-
-
 ecg_sqi_result_t sqi_runtime_evaluate_window(const float *samples,
-    const uint16_t *peaks, size_t count, uint32_t start_ms, uint32_t window_id)
+    const uint16_t *peaks,size_t count,uint32_t start_ms,uint32_t window_id)
 {
+    (void)start_ms; /* Local sample matching is safe across timestamp rollover. */
 #ifdef ESP_PLATFORM
-    int64_t started = esp_timer_get_time();
+    int64_t begin=esp_timer_get_time();
 #endif
-    memset(&state, 0, sizeof(state));
-    state.window_start_ms = start_ms;
-    state.window_id = window_id;
-    state.latest = unusable_result();
-    if (!samples || !peaks || count < SQI_MIN_PEAKS || count > SQI_MAX_PEAKS)
-        return state.latest;
-    for (size_t i = 0; i < count; ++i) {
-        if (peaks[i] >= SQI_WINDOW_SAMPLES || (i && peaks[i] <= peaks[i-1]))
-            return state.latest;
+    ecg_sqi_result_t r=unavailable(window_id);
+    sqi_fusion_result_t f=sqi_fusion_evaluate(samples,peaks,count);
+    r.bsqi=f.bsqi; r.template_match=f.template_match; r.fusion=f.fusion;
+    if(isfinite(f.bsqi) && f.bsqi>=0.8f) r.rule_mask|=ECG_SQI_RULE_BSQI_PASS;
+    if(isfinite(f.template_match)) {
+        r.template_correlation_x1000=(int16_t)lroundf(1000.0f*f.template_match);
+        if(f.template_match>=0.66f) r.rule_mask|=ECG_SQI_RULE_TEMPLATE_PASS;
     }
-#if defined(ESP_PLATFORM) && defined(DEBUG)
-    if (!heap_caps_check_integrity_all(true)) abort();
-#endif
-    state.sample_count = SQI_WINDOW_SAMPLES;
-    for (size_t i = 0; i < SQI_WINDOW_SAMPLES; ++i) {
-        float value = samples[i] * 200.0f;
-        if (!isfinite(value)) return state.latest;
+    /* Old RR checks are shadow diagnostics only, never a fusion gate.
+     * Legacy evaluator has 32-peak capacity: above it these fields are unknown. */
+    if(peaks && count>=3 && count<=32) {
+        uint32_t ms[32]; bool sorted=true;
+        for(size_t i=0;i<count;++i) {
+            ms[i]=((uint32_t)peaks[i]*1000U+180U)/360U;
+            if(peaks[i]>=3600 || (i && peaks[i]<=peaks[i-1])) sorted=false;
+        }
+        if(sorted) {
+            sqi_orphanidou_result_t old=sqi_orphanidou_evaluate(ms,(uint8_t)count);
+            r.heart_rate_bpm=old.heart_rate_bpm;
+            r.max_rr_ms=old.max_rr_ms>UINT16_MAX?UINT16_MAX:(uint16_t)old.max_rr_ms;
+            r.rr_ratio_x1000=(uint16_t)fminf(65535.0f,old.rr_ratio*1000.0f+0.5f);
+            if(old.heart_rate_passed)r.rule_mask|=ECG_SQI_RULE_HR_PASS;
+            if(old.max_rr_passed)r.rule_mask|=ECG_SQI_RULE_MAX_RR_PASS;
+            if(old.rr_ratio_passed)r.rule_mask|=ECG_SQI_RULE_RR_RATIO_PASS;
+        }
     }
-    state.samples = samples;
-    state.peak_overflow = count > SQI_MAX_PEAKS;
-    state.peak_count = count > SQI_MAX_PEAKS ? SQI_MAX_PEAKS : (uint8_t)count;
-    for (size_t i = 0; i < state.peak_count; ++i) {
-        state.peak_ms[i] = start_ms + ((uint32_t)peaks[i] * 1000U + 180U) / 360U;
+    if(isfinite(f.fusion)) {
+        r.score=(uint8_t)lroundf(100.0f*fminf(1.0f,fmaxf(0.0f,f.fusion)));
+        r.status=f.fusion>=SQI_FUSION_THRESHOLD?ECG_SQI_USABLE:ECG_SQI_UNUSABLE;
+        if(r.status==ECG_SQI_USABLE)r.rule_mask|=ECG_SQI_RULE_FUSION_PASS;
     }
-    state.latest = evaluate_window();
-    state.samples = NULL;
 #ifdef ESP_PLATFORM
-    state.latest.finalize_us = (uint32_t)(esp_timer_get_time() - started);
+    r.finalize_us=(uint32_t)(esp_timer_get_time()-begin);
+#ifdef DEBUG
+    ESP_LOGW("SQI","window=%lu primary=%u secondary=%u bsqi=%.4f template=%.4f fusion=%.4f status=%u compute_us=%lu",
+        (unsigned long)window_id,(unsigned)count,(unsigned)f.secondary_peaks,
+        (double)f.bsqi,(double)f.template_match,(double)f.fusion,(unsigned)r.status,(unsigned long)r.finalize_us);
 #endif
-#if defined(ESP_PLATFORM) && defined(DEBUG)
-    if (!heap_caps_check_integrity_all(true)) abort();
-    ESP_LOGW("SQI", "window=%lu peaks=%u score=%u status=%u correlation_x1000=%d compute_us=%lu stack_min_B=%u",
-        (unsigned long)window_id,state.peak_count,state.latest.score,state.latest.status,
-        state.latest.template_correlation_x1000,(unsigned long)state.latest.finalize_us,
-        (unsigned)uxTaskGetStackHighWaterMark(NULL));
 #endif
-    return state.latest;
+    latest=r; return latest;
 }

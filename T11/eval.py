@@ -27,6 +27,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     commands=p.add_subparsers(dest='command',required=True)
     q=commands.add_parser('prepare',help='Prepare immutable playback and GT bundles; does not flash')
+    q.add_argument('--dataset',choices=['mitdb','aami-ec13'],default='mitdb')
     q.add_argument('--records',nargs='+',default=['100','202','203','208'])
     q.add_argument('--span-mv',type=float,default=10)
     q.add_argument('--download',action='store_true',help='Download missing official WFDB files')
@@ -47,8 +48,12 @@ def main():
     q.add_argument('--identify-only',action='store_true')
     args=p.parse_args();runtime()
     if args.command=='prepare':
-        from ecg_eval.data import prepare_suite
-        prepare_suite(args.records,args.span_mv,args.download)
+        if args.dataset=='aami-ec13':
+            from ecg_eval.ec13 import prepare_ec13
+            prepare_ec13(args.span_mv)
+        else:
+            from ecg_eval.data import prepare_suite
+            prepare_suite(args.records,args.span_mv,args.download)
     elif args.command=='evaluate':
         from ecg_eval.analysis import evaluate
         evaluate(args)

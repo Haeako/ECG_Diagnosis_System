@@ -15,7 +15,6 @@
 #include "os/os_mbuf.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
-#include "components/sqi_gate/sqi_runtime.h"
 #include "components/battery/battery.h"
 #include "esp_timer.h"
 
@@ -98,7 +97,6 @@ static ecg_ble_batch_packet_t pending_batch;
 static ecg_ble_event_packet_t pending_events[8];
 static unsigned pending_event_count;
 static ecg_ble_stats_t tx_stats;
-static uint32_t last_sqi_event_window = UINT32_MAX;
 static uint32_t last_af_event_window = UINT32_MAX;
 
 static unsigned ecg_ble_batch_capacity(void)
@@ -426,7 +424,7 @@ void ecg_ble_begin_session(void)
 {
     ecg_ble_flush();
     memset(&tx_stats,0,sizeof(tx_stats));
-    last_sqi_event_window = last_af_event_window = UINT32_MAX;
+    last_af_event_window = UINT32_MAX;
 }
 
 void ecg_ble_notify_battery(void)
@@ -473,23 +471,21 @@ void ecg_ble_notify(const ecg_record_t *sample)
         if (pending_batch.count>=ecg_ble_batch_capacity()) {flush_wave();flush_events();}
     }
 
-    bool sqi_changed = sample->sqi_status != ECG_SQI_INSUFFICIENT
-        && sample->sqi_window_id != last_sqi_event_window;
     bool af_changed = sample->af_valid
         && sample->af_window_id != last_af_event_window;
-    if (!sample->is_peak && !sqi_changed && !af_changed
+    if (!sample->is_peak && !af_changed
         && !sample->af_new_event) return;
 
     ecg_ble_event_packet_t event = {
         .version = 5,
         .type = ECG_BLE_PACKET_EVENT,
-        .sqi_rule_mask = sample->sqi_rule_mask,
+        .sqi_rule_mask = 0, /* Reserved: server-only quality. */
         .timestamp_us = sample->is_peak && sample->r_peak_time_us != 0U
             ? sample->r_peak_time_us : sample->sample_time_us,
         .bpm = sample->bpm,
         .rr_interval_ms = sample->rr_interval_ms,
-        .sqi_score = sample->sqi_score,
-        .sqi_status = sample->sqi_status,
+        .sqi_score = UINT8_MAX,
+        .sqi_status = 2U, /* Not computed on device. */
         .af_probability_x10000 = sample->af_probability_x10000,
         .af_score = sample->af_score,
         .af_event_id = sample->af_event_id,
@@ -502,9 +498,6 @@ void ecg_ble_notify(const ecg_record_t *sample)
     if (sample->af_raw_prediction) event.flags |= ECG_BLE_EVENT_AF_RAW;
     if (sample->af_confirmed) event.flags |= ECG_BLE_EVENT_AF_CONFIRM;
     if (sample->af_new_event) event.flags |= ECG_BLE_EVENT_AF_NEW;
-    if (sample->sqi_status == ECG_SQI_UNUSABLE) {
-        event.flags |= ECG_BLE_EVENT_BAD_SQI;
-    }
     if(indicate_enabled) {
         pending_events[pending_event_count++]=event;
         unsigned mtu=ble_att_mtu(conn_handle);
@@ -513,7 +506,6 @@ void ecg_ble_notify(const ecg_record_t *sample)
         if(limit>8U)limit=8U;
         if(pending_event_count>=limit)flush_events();
     } else if (!send_event(&event)) return;
-    if (sqi_changed) last_sqi_event_window = sample->sqi_window_id;
     if (af_changed) last_af_event_window = sample->af_window_id;
 }
 

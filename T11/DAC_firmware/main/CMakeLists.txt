@@ -16,7 +16,7 @@ elseif(EXISTS "${ECG_RECORD_DIR}/ecg.bin" AND EXISTS "${ECG_RECORD_DIR}/ecg.json
     target_add_binary_data(${COMPONENT_LIB} "${ECG_RECORD_DIR}/ecg.bin" BINARY RENAME_TO ecg_bin)
     file(READ "${ECG_RECORD_DIR}/ecg.json" record_json)
     string(JSON record_id GET "${record_json}" record)
-    if(NOT record_id MATCHES "^[0-9]+$")
+    if(NOT record_id MATCHES "^[A-Za-z0-9_-]+$")
         set(record_id "custom")
     endif()
     file(SHA256 "${ECG_RECORD_DIR}/ecg.bin" record_hash)
