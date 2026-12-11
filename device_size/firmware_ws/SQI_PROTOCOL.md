@@ -1,4 +1,4 @@
-# Device SQI disabled: server-only quality processing
+﻿# Device SQI disabled: server-only quality processing
 
 Supersedes the previous bsqi_templatematch_native_v1 device integration.
 
@@ -11,7 +11,8 @@ Supersedes the previous bsqi_templatematch_native_v1 device integration.
   These values are not server quality results and must not be treated as usable.
 - SQI runs in ../../server_size using the original Datta-entry six-feature algorithm.
   It does not return a calibrated good/bad quality decision.
-- Historical C SQI sources remain archived in components/sqi_gate, excluded from
-  the production build. Experimental accuracy reports are historical only.
+- Historical C SQI sources and obsolete device SQI tests were removed from
+  the device project. Experimental accuracy reports are historical only.
 - Build and link verification is recorded in SQI_DEVICE_DISABLED.json.
 - No automatic device flash is performed.
+
