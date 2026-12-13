@@ -32,7 +32,10 @@ def test_missing_and_flags(lr):
 def test_waveform_quality():
     x=np.sin(np.arange(3600)*2*np.pi/360);p=np.arange(180,3600,360)
     r=SQI.evaluate(x,p)
-    assert r['server_template_correlation']==pytest.approx(1)
+    assert r['server_template_correlation'] is None
+    assert r['sqi_method']=='orphanidou2015_charlton_template'
+    assert r['server_sqi']['status']=='ok'
+    assert r['sqi_available'] is True
     assert r['bpm_server']==pytest.approx(60)
     assert SQI.evaluate(np.zeros(3600),p)['server_template_correlation'] is None
     with pytest.raises(ValueError):SQI.evaluate(x,np.array([4,3]))
@@ -51,6 +54,12 @@ def test_pipeline_complete(lr):
     r=engine(lr).infer(np.ones(3600),'a','w',0,11000,device(),10000)
     assert r['fusion']['route']=='fusion_lr' and len(r['class_probabilities'])==150
     assert r['features']['device_sqi_score']==0
+
+def test_historical_inference_has_no_live_freshness_claim(lr):
+    r=engine(lr).infer(np.ones(3600),'sd','0',0,10000,processing_start_ms=10000,offline=True)
+    assert r['analysis_mode']=='recording'
+    assert r['server_current'] is None and r['server_available_ms'] is None and r['snapshot_ms'] is None
+    assert r['fusion']['route']=='server_only'
 
 def test_session_future_stale(lr):
     e=engine(lr)

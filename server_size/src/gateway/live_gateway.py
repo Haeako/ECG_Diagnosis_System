@@ -21,6 +21,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..module.live_sqi import LiveSQIWindow
+from ..module import SQI
+
 from .edge_gateway import (BATCH, EVENT, COMMAND_UUID, DATA_UUID, SERVICE_UUID,
                           PacketDecoder, ble_client_options, find_device, open_database)
 
@@ -156,6 +159,7 @@ class Gateway:
         self.command_sent = None
         self.last_sample = None
         self.session = None
+        self.sync_busy = False
         self.desired = False
         self.name = 'ECG-Monitor'
         self.retry_at = 0
@@ -164,6 +168,10 @@ class Gateway:
         self.epoch = 0
         self.battery = None
         self.battery_received = None
+        self.sqi_windows = LiveSQIWindow()
+        self.sqi_queue = asyncio.Queue(maxsize=1)
+        self.server_sqi = None
+        self.sqi_received = None
 
     def log(self, text):
         self.logs.append({"at": utc(), "message": text})
@@ -176,10 +184,13 @@ class Gateway:
                 "last_sample_age_s": None if self.last_sample is None else round(now-self.last_sample, 2),
                 "command_sent": self.command_sent, "device_recording": "unknown (BLE v1 has no acknowledgement)",
                 "session_id": self.session, "epoch": self.epoch,
+                "sync_busy": self.sync_busy,
                 "battery": self.battery if self.connection == 'connected' else None,
                 "battery_age_s": None if self.battery_received is None else round(now-self.battery_received, 2),
                 "counters": self.counters.copy(), "packets_per_second": sum(t > now-5 for t in self.rates)/5,
-                "subscribers": len(self.subscribers), "logs": list(self.logs)}
+                "subscribers": len(self.subscribers), "logs": list(self.logs),
+                "server_sqi": self.server_sqi,
+                "server_sqi_age_s": None if self.sqi_received is None else round(now-self.sqi_received,2)}
 
     def broadcast(self, message):
         for queue in tuple(self.subscribers):
@@ -192,7 +203,7 @@ class Gateway:
             queue.put_nowait(message)
 
     async def start(self):
-        self.tasks = [asyncio.create_task(self.consume()), asyncio.create_task(self.watch())]
+        self.tasks = [asyncio.create_task(self.consume()), asyncio.create_task(self.watch()), asyncio.create_task(self.compute_sqi())]
 
     async def close(self):
         await self.disconnect('gateway shutdown')
@@ -213,6 +224,7 @@ class Gateway:
             self.broadcast(self.state())
             loop = asyncio.get_running_loop()
             self.epoch += 1
+            self.server_sqi=None;self.sqi_received=None
             epoch = self.epoch
             self.decoder = PacketDecoder()
             self.last_sample = None
@@ -262,6 +274,7 @@ class Gateway:
         async with self.lock:
             self.desired = False
             self.epoch += 1
+            self.server_sqi=None;self.sqi_received=None
             client, self.client = self.client, None
             self.connection = 'disconnected'
             if self.session:
@@ -277,15 +290,21 @@ class Gateway:
             return self.state()
 
     async def command(self, command):
+        if self.sync_busy:
+            raise RuntimeError('SD sync active; wait for completion before START/STOP')
         if command not in ('start', 'stop'):
             raise ValueError('Only start and stop are supported')
         async with self.lock:
+            if self.sync_busy:
+                raise RuntimeError('SD sync active')
             if not self.client or not self.client.is_connected:
                 raise RuntimeError('BLE is disconnected')
             new_session = None
             if command == 'start' and not self.session:
                 # Open before the write: notifications may arrive while the write awaits.
                 self.decoder = PacketDecoder()
+                self.server_sqi=None;self.sqi_received=None
+                self.sqi_windows.reset()
                 new_session = self.session = self.store.start('demo' if self.mock else 'ble')
             try:
                 await asyncio.wait_for(self.client.write_gatt_char(COMMAND_UUID, command.encode(), response=False), 5)
@@ -299,9 +318,39 @@ class Gateway:
             if command == 'stop' and self.session:
                 self.store.finish(self.session, 'stop command sent; device state unacknowledged')
                 self.session = None
+                self.server_sqi=None;self.sqi_received=None
             self.log(f'{command.upper()} sent; firmware recording state is unacknowledged')
             self.broadcast(self.state())
             return self.state()
+
+    def feed_sqi(self,message):
+        token=(self.epoch,self.session)
+        for window in self.sqi_windows.accept(message,token):
+            if self.sqi_queue.full():
+                self.counters['sqi_busy_windows']=self.counters.get('sqi_busy_windows',0)+1
+                continue
+            self.sqi_queue.put_nowait((token,window))
+
+    async def compute_sqi(self):
+        while True:
+            token,window=await self.sqi_queue.get()
+            if token!=(self.epoch,self.session):
+                continue
+            meta={k:v for k,v in window.items() if k not in ('samples','sample_rate_hz')}
+            self.server_sqi=dict(status='processing',method='orphanidou2015_charlton_template',features=None,**meta)
+            self.broadcast(self.state())
+            try:
+                quality=await asyncio.to_thread(SQI.evaluate_mv,window['samples'],360)
+            except Exception as error:
+                quality=dict(status='unavailable',method='orphanidou2015_charlton_template',
+                    features=None,reason='SQI runtime error: '+type(error).__name__)
+                self.log('Server SQI failed: '+type(error).__name__)
+            if token!=(self.epoch,self.session):
+                continue
+            self.server_sqi=dict(quality,**meta,source='server')
+            self.sqi_received=time.monotonic()
+            self.counters['sqi_completed_windows']=self.counters.get('sqi_completed_windows',0)+1
+            self.broadcast(self.state())
 
     async def consume(self):
         while True:
@@ -309,31 +358,33 @@ class Gateway:
             if epoch != self.epoch:
                 continue
             try:
-                message = self.decoder.decode(payload)
+                messages = self.decoder.decode_many(payload)
             except ValueError as error:
                 self.counters['invalid_packets'] += 1
                 self.log(str(error))
                 continue
-            message.update(v=1, source='demo' if self.mock else 'ble', epoch=epoch, received_utc=received)
-            if message['type'] == 'battery':
-                self.battery = message
-                self.battery_received = time.monotonic()
             self.counters['packets'] += 1
             self.rates.append(time.monotonic())
-            if message['type'] == 'waveform':
-                self.last_sample = time.monotonic()
-                self.counters['samples'] += len(message['samples'])
-                self.counters['missing_packets'] += message['missing_packets']
-                self.counters['missing_samples'] += message.get('missing_samples',0)
-            if self.session:
-                try:
-                    self.store.append(self.session, message)
-                except sqlite3.Error as error:
-                    self.log(f'Recording failed: {error}')
-                    with contextlib.suppress(sqlite3.Error):
-                        self.store.finish(self.session, 'storage error', partial=True)
-                    self.session = None
-            self.broadcast(message)
+            for message in messages:
+                message.update(v=1, source='demo' if self.mock else 'ble', epoch=epoch, received_utc=received)
+                if message['type'] == 'battery':
+                    self.battery = message
+                    self.battery_received = time.monotonic()
+                if message['type'] == 'waveform':
+                    self.feed_sqi(message)
+                    self.last_sample = time.monotonic()
+                    self.counters['samples'] += len(message['samples'])
+                    self.counters['missing_packets'] += message['missing_packets']
+                    self.counters['missing_samples'] += message.get('missing_samples',0)
+                if self.session:
+                    try:
+                        self.store.append(self.session, message)
+                    except sqlite3.Error as error:
+                        self.log(f'Recording failed: {error}')
+                        with contextlib.suppress(sqlite3.Error):
+                            self.store.finish(self.session, 'storage error', partial=True)
+                        self.session = None
+                self.broadcast(message)
 
     async def watch(self):
         while True:
@@ -341,6 +392,7 @@ class Gateway:
             if self.connection == 'connected' and self.client and not self.client.is_connected:
                 async with self.lock:
                     self.epoch += 1
+                    self.server_sqi=None;self.sqi_received=None
                     old_client = self.client
                     self.client = None
                     if old_client:
@@ -374,9 +426,19 @@ def create_app(database=Path('runtime/ecg-live.sqlite3'), mock=False, origins=No
     @asynccontextmanager
     async def lifespan(app):
         app.state.gateway = Gateway(SessionStore(database), mock, **gateway_options)
+        from ..recordings import RecordingService
+        from ..session_review import SessionReview
+        app.state.recordings = RecordingService(Path(database).parent/'recordings',app.state.gateway,app)
+        review = app.state.session_review = SessionReview(database, app.state.recordings.root)
+        app.state.recordings.on_waveform = review.sync_waveform
         await app.state.gateway.start()
-        yield
-        await app.state.gateway.close()
+        review.spawn(review.index_tasks, review.import_legacy_sd(app.state.recordings))
+        try:
+            yield
+        finally:
+            await app.state.recordings.close()
+            await review.close()
+            await app.state.gateway.close()
 
     app = FastAPI(title='ECG Live Monitor', version='1.0.0', lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=allowed, allow_methods=['GET', 'POST', 'DELETE'], allow_headers=['Content-Type'])
@@ -443,10 +505,17 @@ def create_app(database=Path('runtime/ecg-live.sqlite3'), mock=False, origins=No
     @app.delete('/api/v1/sessions/{sid}')
     async def delete(sid: str):
         store = gateway().store
-        store.get(sid)
+        session = store.get(sid)
         if sid == gateway().session:
             raise HTTPException(409, 'Stop recording before deleting')
+        if session['source'] == 'sd':
+            raise HTTPException(409, 'SD copies are managed by device sync')
         with store.db:
+            review = store.db.execute('SELECT indexed, status FROM session_review WHERE session_id=?', (sid,)).fetchone()
+            if review and (review['indexed'] == 'preparing' or review['status'] in ('queued', 'running')):
+                raise HTTPException(409, 'Wait for session processing before deleting')
+            for table in ('session_windows', 'session_review', 'session_files'):
+                store.db.execute(f'DELETE FROM {table} WHERE session_id=?', (sid,))
             store.db.execute('DELETE FROM live_packets WHERE session_id=?', (sid,))
             store.db.execute('DELETE FROM live_sessions WHERE id=?', (sid,))
         return {"deleted": sid}
@@ -483,7 +552,7 @@ def create_app(database=Path('runtime/ecg-live.sqlite3'), mock=False, origins=No
                             writer.writerow(['battery', row['received_utc'], row['t']] + ['']*12
                                             + [row['millivolts'], row['percent'], row['valid'], row['low']])
                         else:
-                            writer.writerow(['event', row['received_utc'], row['t'], '', '', '', row['flags'], row['bpm_raw'], row['rr_raw'], row['sqi_score'], row['sqi_status'], row['af_probability_raw'], row['af_score'], row['af_event_id'], 'unknown'] + ['']*4)
+                            writer.writerow(['event', row['received_utc'], row['t'], '', '', '', row['flags'], row['bpm_raw'], row['rr_raw'], row['sqi_score'], row['sqi_status'], row['af_probability_raw'], row['af_score'], row['af_event_id'], 'unknown' if row.get('af_valid') is None else row['af_valid']] + ['']*4)
                         yield buffer.getvalue()
                 await asyncio.sleep(0)
             if format == 'json':
@@ -523,5 +592,9 @@ def create_app(database=Path('runtime/ecg-live.sqlite3'), mock=False, origins=No
     from ..result_store import InferenceStore
     app.state.inference_store=InferenceStore(Path(database).with_name("inference.sqlite3"))
     app.include_router(inference_router)
+    from ..recordings import recording_router
+    app.include_router(recording_router(lambda:app.state.recordings))
+    from ..session_review import session_review_router
+    app.include_router(session_review_router(lambda: app.state.session_review, utc))
 
     return app

@@ -1,0 +1,12 @@
+{
+  "paper": "https://doi.org/10.1109/JBHI.2014.2338351",
+  "notebook_revision": "227b247c0c235aeae5bea74ace38c2c405b9367d",
+  "notebook_source": "https://github.com/peterhcharlton/bsp-book",
+  "detector_package": "py-ecg-detectors==1.3.5",
+  "detector_wheel_sha256": "cdf5837ea8f496c0090c92ef7691511c50c1dadc38256d680a009734fb27aa8b",
+  "files_sha256": {
+    "vendor/ecgdetectors.py": "bd8cd72ef8923f919ec1207a676a171a4c173e92ed754eda4410d6eade83e99f",
+    "vendor/LICENSE_DETECTOR_GPL3": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "vendor/signal-quality-assessment.ipynb": "716a4d51a3efeeb64bafe1b214a3b04f9893be35984df5ae7549b51eabe53874"
+  }
+}

@@ -1,4 +1,4 @@
-param([switch]$Check,[switch]$Mock)
+param([switch]$Check)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 if(-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
@@ -31,11 +31,11 @@ foreach($port in 8765,4173){
     catch [System.Net.Sockets.SocketException] {} finally {$client.Dispose()}
 }
 New-Item -ItemType Directory -Force -Path runtime | Out-Null
-@{launcher_pid=$PID;started=(Get-Date).ToUniversalTime().ToString('o')} | ConvertTo-Json | Set-Content runtime/app_process.json
+@{launcher_pid=$PID;started=([System.Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().ToString('o'))} | ConvertTo-Json | Set-Content runtime/app_process.json
 $node=(Get-Command node.exe).Source
 $vite=Join-Path $PSScriptRoot 'web/node_modules/vite/bin/vite.js'
 $web=Start-Process -FilePath $node -ArgumentList @(('"'+$vite+'"'),'preview','--host','127.0.0.1','--port','4173','--strictPort') -WorkingDirectory (Join-Path $PSScriptRoot 'web') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $PSScriptRoot 'runtime/web.log') -RedirectStandardError (Join-Path $PSScriptRoot 'runtime/web.err.log')
-if($Mock){$env:ECG_APP_MOCK='1'}else{$env:ECG_APP_MOCK='0'}
+$env:ECG_APP_MOCK='0'
 Write-Host 'Frontend: http://127.0.0.1:4173'
 Write-Host 'API: http://127.0.0.1:8765/docs'
 Write-Host 'Ctrl+C stops this server and its frontend process.'

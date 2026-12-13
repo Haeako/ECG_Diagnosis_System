@@ -21,14 +21,16 @@ FLAG_AF_RAW = 1 << 1
 FLAG_AF_CONFIRMED = 1 << 2
 FLAG_AF_NEW = 1 << 3
 FLAG_BAD_SQI = 1 << 4
+FLAG_AF_VALID = 1 << 5
+FLAG_AF_VALIDITY_PRESENT = 1 << 6
 SERVICE_UUID = "7b9a0001-6e6f-4e69-8d65-636700000001"
 
 
 class PacketDecoder:
-    """Shared BLE v1 decoder. Event time can precede the latest waveform.
+    """BLE v1/v2/v4 waveform and v1/v5 event decoder.
 
-    Sample timestamps are firmware-advertised estimates, not ADC timestamps.
-    AF validity is absent from BLE v1 and must never be inferred from a zero.
+    R-peak time is retrospective. AF validity is explicit only when bit 6
+    is present; older firmware remains unknown, never inferred from a zero.
     """
 
     def __init__(self):
@@ -42,6 +44,25 @@ class PacketDecoder:
             return raw
         return self.anchor + ((raw - (self.anchor & 0xFFFFFFFF) + 2**31) % 2**32 - 2**31)
 
+    def decode_many(self, payload):
+        """Expand the firmware's indication bundles into atomic API events."""
+        if payload[:2] != b"\x05\x02":
+            return [self.decode(payload)]
+        if not 24 <= len(payload) <= 8 * 24 or len(payload) % 24:
+            raise ValueError("Invalid bundled microsecond events")
+        state = self.__dict__.copy()
+        try:
+            messages = []
+            for start in range(0, len(payload), 24):
+                item = payload[start:start + 24]
+                if item[:2] != b"\x05\x02":
+                    raise ValueError("Mixed records in microsecond event bundle")
+                messages.append(self.decode(item))
+            return messages
+        except ValueError:
+            self.__dict__.update(state)
+            raise
+
     def decode(self, payload):
         if payload[:2]==b"\x05\x02":
             if len(payload)!=24:raise ValueError("Invalid microsecond event")
@@ -49,6 +70,7 @@ class PacketDecoder:
             legacy=bytes([1])+payload[1:4]+struct.pack("<I",((stamp+500)//1000)&0xffffffff)+payload[12:]
             result=self.decode(legacy)
             result['t']=stamp/1000;result['t_us']=stamp
+            result['ble_version']=5
             result['timestamp_kind']='scheduled_sample_grid_us' if result['r_peak'] else 'adc_call_begin_us'
             return result
         if payload[:2]==b"\x04\x01":
@@ -65,6 +87,7 @@ class PacketDecoder:
             self.anchor=max(self.anchor if self.anchor is not None else 0,times[-1]//1000)
             return {"type":"waveform","sequence":index,"sample_index":index,"period_ms":1000/360,
                     "missing_packets":0,"missing_samples":gap,"timestamp_kind":"scheduled_sample_grid_us",
+                    "sample_rate_hz":360,"amplitude_unit":"adc_counts","amplitude_calibrated":False,"af_model_normalization_divisor":200,
                     "samples":[{"t":t/1000,"scheduled_us":t,"v":v} for t,v in zip(times,values)]}
         if payload[:2] == b"\x02\x01":
             if len(payload)<12:
@@ -111,23 +134,33 @@ class PacketDecoder:
         if payload[1] == 2:
             (_, _, flags, rules, raw, bpm, rr, score, status,
              probability, af_score, event_id) = EVENT.unpack(payload)
-            if flags & ~31 or rules & ~15 or status not in (0, 1, 2):
+            if (flags & ~127 or rules & ~63 or status not in (0, 1, 2)
+                    or flags & FLAG_AF_VALID and not flags & FLAG_AF_VALIDITY_PRESENT):
                 raise ValueError("Invalid event flags, rules or SQI status")
             if score not in range(101) and score != 255 or probability > 10000:
                 raise ValueError("Invalid SQI score or AF probability")
             timestamp = self.timestamp(raw)
             self.anchor = max(self.anchor if self.anchor is not None else timestamp, timestamp)
             usable = status == 1 and not flags & FLAG_BAD_SQI and score != 255
+            server_only_sqi = status == 2 and score == 255 and rules == 0 and not flags & FLAG_BAD_SQI
+            bpm_available = usable or server_only_sqi
+            af_valid = bool(flags & FLAG_AF_VALID) if flags & FLAG_AF_VALIDITY_PRESENT else None
+            # SQI describes waveform quality; it must not gate AF inference.
+            af = ("insufficient" if af_valid is False else
+                  "suspected" if flags & (FLAG_AF_CONFIRMED | FLAG_AF_NEW) else
+                  "raw-positive" if flags & FLAG_AF_RAW else
+                  "negative" if af_valid is True else "unknown")
             return {"type": "event", "t": timestamp, "flags": flags,
+                    "ble_version": 1,
                     "r_peak": bool(flags & FLAG_R_PEAK), "bpm_raw": bpm, "rr_raw": rr,
-                    "bpm": bpm if usable and bpm else None,
-                    "rr_ms": rr if usable and rr else None,
+                    "bpm": bpm if bpm_available and bpm else None,
+                    "rr_ms": rr if bpm_available and rr else None,
                     "sqi_score": None if score == 255 else score, "sqi_status": status,
-                    "sqi_rule_mask": rules, "af_probability_raw": probability / 10000,
-                    "af_valid": None, "af_score": af_score, "af_event_id": event_id,
-                    "af": "sqi-invalid" if not usable else
-                          "suspected" if flags & (FLAG_AF_CONFIRMED | FLAG_AF_NEW) else
-                          "raw-positive" if flags & FLAG_AF_RAW else "unknown"}
+                    "sqi_rule_mask": rules, "sqi_source": "server" if server_only_sqi else "legacy_device",
+                    "device_sqi_available": status in (0,1) and score != 255,
+                    "af_probability_raw": probability / 10000,
+                    "af_valid": af_valid, "af_score": af_score, "af_event_id": event_id,
+                    "af": af}
         if payload[1] == 3:
             _, _, flags, reserved, raw, millivolts, percent, charging, tail = BATTERY.unpack(payload)
             valid = bool(flags & 1)
@@ -204,37 +237,38 @@ async def run(args) -> None:
     def notification(_sender, payload: bytearray) -> None:
         nonlocal packet_gaps
         try:
-            message = decoder.decode(payload)
+            messages = decoder.decode_many(payload)
         except ValueError as error:
             print(f"Ignored packet: {error}")
             return
-        received = datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
-        if message["type"] == "waveform":
-            packet_gaps += message["missing_packets"]
-            database.executemany(
-                "INSERT INTO ecg_samples VALUES(?,?,?,?,?)",
-                [(received, message["sequence"], item["t"], item["v"],
-                  message["missing_packets"]) for item in message["samples"]],
-            )
-        elif message["type"] == "battery":
-            database.execute("INSERT INTO battery_samples VALUES(?,?,?,?,?,?)",
-                             (received, message["t"], message["millivolts"], message["percent"],
-                              message["valid"], message["low"]))
-        else:
-            database.execute(
-                "INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (received, message["t"], message["flags"], message["bpm_raw"],
-                 message["rr_raw"], message["sqi_score"] if message["sqi_score"] is not None else 255,
-                 message["sqi_status"], message["sqi_rule_mask"],
-                 message["af_probability_raw"], message["af_score"], message["af_event_id"]),
-            )
-            flags = message["flags"]
-            if flags & FLAG_AF_NEW:
-                print(f"AF_SUSPECTED event={message['af_event_id']} p={message['af_probability_raw']:.3f} bpm={message['bpm_raw']}")
-            elif flags & FLAG_BAD_SQI:
-                print(f"BAD_SQI score={message['sqi_score']} rules=0x{message['sqi_rule_mask']:02x}")
-            elif flags & FLAG_AF_CONFIRMED:
-                print(f"AF_ACTIVE event={message['af_event_id']} p={message['af_probability_raw']:.3f}")
+        for message in messages:
+            received = datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
+            if message["type"] == "waveform":
+                packet_gaps += message["missing_packets"]
+                database.executemany(
+                    "INSERT INTO ecg_samples VALUES(?,?,?,?,?)",
+                    [(received, message["sequence"], item["t"], item["v"],
+                      message["missing_packets"]) for item in message["samples"]],
+                )
+            elif message["type"] == "battery":
+                database.execute("INSERT INTO battery_samples VALUES(?,?,?,?,?,?)",
+                                 (received, message["t"], message["millivolts"], message["percent"],
+                                  message["valid"], message["low"]))
+            else:
+                database.execute(
+                    "INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (received, message["t"], message["flags"], message["bpm_raw"],
+                     message["rr_raw"], message["sqi_score"] if message["sqi_score"] is not None else 255,
+                     message["sqi_status"], message["sqi_rule_mask"],
+                     message["af_probability_raw"], message["af_score"], message["af_event_id"]),
+                )
+                flags = message["flags"]
+                if flags & FLAG_AF_NEW:
+                    print(f"AF_SUSPECTED event={message['af_event_id']} p={message['af_probability_raw']:.3f} bpm={message['bpm_raw']}")
+                elif flags & FLAG_BAD_SQI:
+                    print(f"BAD_SQI score={message['sqi_score']} rules=0x{message['sqi_rule_mask']:02x}")
+                elif flags & FLAG_AF_CONFIRMED:
+                    print(f"AF_ACTIVE event={message['af_event_id']} p={message['af_probability_raw']:.3f}")
         database.commit()
 
     try:

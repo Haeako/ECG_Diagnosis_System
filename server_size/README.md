@@ -1,5 +1,45 @@
 # Gateway and live web
 
+## Current device telemetry
+
+The gateway supports waveform v1/v2/v4 and analysis event v1/v5. Event
+flags include `0x40` (AF validity supplied) and `0x20` (valid AF window).
+Older firmware stays `af_valid=null`; an explicit invalid window is false,
+and a valid window is true. SQI does not gate AF flags. CSV exports preserve
+all three validity states instead of writing `unknown` unconditionally.
+
+Indications may contain up to eight consecutive 24-byte v5 events; the
+gateway validates the entire payload and publishes each event separately.
+Telemetry freshness uses browser arrival time (15-second expiry), while
+R-peak plotting retains the original retrospective acquisition timestamp.
+
+Regression checks: `python -m pytest tests/test_current_telemetry.py
+tests/test_ble_v2.py tests/test_live_gateway.py -q`, then `npm --prefix web
+test` and `npm --prefix web run build`. Restart the gateway after a backend
+update, then refresh the browser. Existing saved sessions remain unchanged.
+
+## Record board battery to CSV
+
+Start the real gateway as below and connect ECG-Monitor in the web UI.
+From `server_size/`, run:
+
+```powershell
+.venv/Scripts/python.exe scripts/record_battery.py
+# Optional: stop after 2 hours (seconds)
+.venv/Scripts/python.exe scripts/record_battery.py --duration 7200
+.venv/Scripts/python.exe scripts/plot_battery.py --show
+```
+
+Ctrl+C stops recording safely. Defaults are `runtime/battery.csv` and
+`runtime/battery-chart.png`; use `--output` to change them and `--input` for
+the plot CSV. The recorder polls `/api/v1/state` every second, writes only new,
+valid BLE battery readings younger than 15 seconds, and waits through gateway
+outages/disconnections. It reuses the gateway connection; no second BLE client
+is opened. Polling records the latest telemetry, so intermediate packets can
+be missed. Percent is the firmware's voltage-based estimate; voltage is also
+saved in mV. The plot shows percent and volts; decrease is percentage points,
+not energy in Wh. Charging state is unknown. Matplotlib is in requirements.txt.
+
 Run from `server_size/`. Requirements: Python 3.10+ and Node.js 22+.
 
 ```powershell
@@ -27,6 +67,20 @@ The launcher expects `.venv/` and installed web dependencies in this folder.
 For a hardware-independent check, add `--mock` to the API command.
 Real mode requires the ECG-Monitor BLE peripheral.
 Runtime SQLite files are created locally and ignored by Git.
+
+## Reviewing sessions
+
+Open **Sessions** and choose a recording or **Upload CSV**. The upload accepts
+single-channel 360 Hz ECG in UTF-8 CSV with `timestamp_ms,adc_counts`, firmware
+CSV with `notch_49_51hz`, or a Gateway CSV export with increasing waveform
+timestamps. The size limit is 64 MiB. Invalid uploads leave no session behind.
+
+Uploads, completed Gateway captures and SD waveforms share the same SQLite
+session and packet tables. Inspect any segment before running analysis. The
+server analyzes contiguous 10-second windows at 360 Hz and keeps shorter or
+lower-rate segments available for waveform review. Select an interval to see
+its waveform, R-peaks, heart rate, SQI and AF screening result. Results persist
+in SQLite and can be downloaded from **Actions**.
 
 Hold a real ESP BLE connection until Ctrl+C (status every 5 seconds):
 
@@ -151,3 +205,41 @@ screening, not confirmed medical diagnosis.
 To stop an app launched in the background, run `powershell -File stop_server.ps1`. The stop helper verifies the recorded launcher identity and only stops its descendant processes. Reopening start_web.bat reuses this app when both its frontend and API are already running.
 
 For an interface smoke test, upload examples/synthetic_window.json on the Inference page. This waveform/device score is synthetic and must not be interpreted as a patient result. Saved analyses can be reopened from that page.
+
+
+## Selected SQI: published template matching, server only
+
+Active implementation: src/module/template_sqi. Paper: Orphanidou et al. (2015),
+https://doi.org/10.1109/JBHI.2014.2338351 . Original co-author Peter H Charlton's
+notebook and Hamilton detector source are preserved, hash-verified and attributed
+in ATTRIBUTION.md. Unused notebook code is not executed. No training, quantization
+or tuned quality thresholds. NumPy/SciPy run this method on CPU.
+
+The original method applies a 1-15 Hz filter and normalized beat detection,
+published HR/RR feasibility checks, and mean beat-template correlation >= 0.66.
+Its scope is reliable HR/QRS extraction, not diagnostic morphology. Genuine
+arrhythmia can fail its feasibility checks. SQI NEVER gates AF inference.
+
+Live BLE contributes exactly 3600 contiguous raw ADC samples at 360 Hz. Gaps and
+session changes reset the window; no padding. Positive amplitude scaling and
+DC offset do not require calibration. The /200 firmware divisor is AF input
+normalization, not a measured ADC-to-mV calibration. BLE metadata now reports
+raw counts without invented mV fields; device AF input scaling is unchanged.
+
+POST /api/v1/inference/sqi retains samples_mv for backward compatibility, but
+this scale-independent method accepts any consistent amplitude unit. Exactly
+10 seconds at integer 100..1000 Hz is required. Normalized and ADC input do not
+require calibration for SQI. Results expose quality_label, beat_feasible,
+template_correlation (null if feasibility fails), threshold, and reason.
+Correlation is not a probability or calibrated /100 quality score.
+
+Local exploratory 439-window check: Q1 usable 134/180, Q2 usable 123/180,
+Q3 rejected 74/79, including 45/45 nearly pure bad windows. These results are
+not the paper's validation. The method can reject good data and miss noise.
+Implementation matched the original notebook/detector on every test window.
+
+The old CNN-LSTM package and exact server files are backed up in the experiment
+workspace (experiment/SQI/replacement/before_template_replacement.zip). Rollback
+helper: experiment/SQI/replacement/restore_previous.py. The prior GPU environment
+remains installed; the active SQI no longer uses it. AF/LR source, models, config,
+thresholds and ESP firmware are unchanged. Demo waveform generation stays removed.
